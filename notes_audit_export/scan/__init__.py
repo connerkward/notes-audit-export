@@ -29,6 +29,9 @@ from pathlib import Path
 from . import structural
 from .structural import HIGH, MEDIUM, REDACTION_RE
 
+ATTACHMENT_RE = re.compile(r"\[attachment: [^\]\n]*\]")
+NUMERIC_KINDS = {"payment_card", "bank_account", "high_entropy", "pin_or_code"}
+
 # Frontmatter lines whose values are tool-generated (ids, hashes, dates) and
 # carry no note content. They are excluded from every detector.
 FRONTMATTER_SAFE_RE = r"^(?:note_id|source_sha256|created|modified): "
@@ -135,7 +138,9 @@ def entire_spans(orig: str, red: str) -> list[tuple[int, int]] | None:
     both sides first so their word "REDACTED" is not mistaken for Entire's."""
     neutral = lambda t: REDACTION_RE.sub(lambda m: m.group().replace("REDACTED", "RXDACTED"), t)  # noqa: E731
     o, r = neutral(orig), neutral(red)
-    if r == o:
+    if r == o or ENTIRE_PLACEHOLDER not in r:
+        # No placeholder means Entire redacted nothing here; it can still normalise
+        # whitespace/characters elsewhere, which must not make the note unmappable.
         return []
     segs = r.split(ENTIRE_PLACEHOLDER)
     if not o.startswith(segs[0]):
@@ -260,8 +265,17 @@ def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
                 findings.append(_mk(rel, text, s, e, "secret", sev, f"detect-secrets:{h['type']}"))
 
     tokens = {rel: [(m.start(), m.end()) for m in REDACTION_RE.finditer(t)] for rel, t in texts.items()}
+    attach = {rel: [(m.start(), m.end()) for m in ATTACHMENT_RE.finditer(t)] for rel, t in texts.items()}
 
     def ours(f):  # a piece of one of our own [REDACTED:kind:#hash] tokens
         return any(a <= f.start and f.end <= b for a, b in tokens[f.file])
 
-    return [f for f in findings if not _safe_line(texts[f.file], f.start) and not ours(f)]
+    def in_attachment_name(f):
+        # Attachment file names are full of long numeric/random runs (e.g. 123..._n.jpg) that pass
+        # card checksums or entropy tests. Number- and entropy-shaped detectors skip them; keyword
+        # rules (password: …) and provider-rule hits still apply. (Conner, review 2026-12-09.)
+        return (f.kind in NUMERIC_KINDS or "entropy" in f.detector.lower() or f.detector.startswith("entire:")) \
+            and any(a <= f.start and f.end <= b for a, b in attach[f.file])
+
+    return [f for f in findings if not _safe_line(texts[f.file], f.start) and not ours(f)
+            and not in_attachment_name(f)]

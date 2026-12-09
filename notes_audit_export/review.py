@@ -28,7 +28,7 @@ from .model import shape
 
 DECISIONS = Path.home() / ".notes-audit-export/decisions.json"
 REVIEW_NOTES = Path.home() / ".notes-audit-export/review-notes.json"   # free-text notes per finding; local only
-ACTIONS = {"redact", "exclude", "allowlist"}
+ACTIONS = {"redact", "exclude", "allowlist", "unsure"}   # unsure keeps the note held (fail closed)
 
 
 # ------------------------------------------------------------------ decisions store
@@ -71,12 +71,12 @@ def set_decision(key: str, action: str | None, path: Path | None = None) -> dict
 # ------------------------------------------------------------------ data
 
 
-def _excerpt(text: str, line: int, spans: list[tuple[int, int]], target: tuple[int, int]) -> str:
+def _excerpt(text: str, line: int, spans: list[tuple[int, int]], target: tuple[int, int], radius: int = 2) -> str:
     lines = text.splitlines(keepends=True)
     starts = [0]
     for l in lines:
         starts.append(starts[-1] + len(l))
-    lo, hi = max(0, line - 3), min(len(lines), line + 2)
+    lo, hi = max(0, line - 1 - radius), min(len(lines), line + radius)
     a, b = starts[lo], starts[hi]
     out, pos = [], a
     for s, e in sorted(x for x in spans if a <= x[0] < b):
@@ -108,7 +108,8 @@ def collect(run_dir: Path, show_all: bool) -> list[dict]:
         spans = [(x["start"], x["end"]) for x in by_file[r["file"]] if "start" in x]
         items.append({"id": r["id"], "note_id": r["note_id"], "file": r["file"], "severity": r["severity"],
                       "kind": r["kind"], "detector": r["detector"], "line": r["line"], "masked": r["masked"],
-                      "excerpt": _excerpt(t, r["line"], spans, (r.get("start"), r.get("end"))) if "start" in r else ""})
+                      "excerpt": _excerpt(t, r["line"], spans, (r.get("start"), r.get("end"))) if "start" in r else "",
+                      "more": _excerpt(t, r["line"], spans, (r.get("start"), r.get("end")), radius=12) if "start" in r else ""})
     # one header per note: keep each note's findings together, in line order
     order = {}
     for it in items:
@@ -151,17 +152,24 @@ button[data-a=allowlist].on{background:var(--allow);color:#fff;border-color:var(
 textarea{width:100%;min-height:44px;resize:vertical;font:14px/1.45 ui-sans-serif,sans-serif;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:4px;padding:8px 10px}
 textarea:focus{outline:none;border-color:#8c8169;background:#fffef9}
 .nstate{font-size:11px;color:var(--mute);min-height:14px}
+button[data-a=unsure].on{background:#6f6a60;color:#fff;border-color:#6f6a60}
+button.more{font-weight:500;background:none;border:none;color:var(--mute);text-decoration:underline;padding:4px 0;min-height:0}
+#submit{background:var(--ink);color:var(--bg);border-color:var(--ink);margin-left:auto}
+#submit:disabled{opacity:.5;cursor:wait}
+.summary{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px 16px;margin:16px 0;font-size:14px}
+.summary:empty{display:none}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:5px;font-size:13px;opacity:0;transition:opacity .2s}
 .toast.show{opacity:1}
 @media (max-width:600px){header{position:static}.f{scroll-margin-top:16px}header,main{padding-left:16px;padding-right:16px}button{flex:1 1 30%}}
 </style></head><body>
-<header><h1>Held findings</h1><span class="meta" id="meta"></span>
+<header><h1>Held findings</h1><span class="meta" id="meta"></span><button id="submit">Submit decisions</button>
 <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>R</kbd> redact span · <kbd>D</kbd> drop whole note · <kbd>A</kbd> allow value ·
-<kbd>⌫</kbd> clear · <kbd>⌘Z</kbd>/<kbd>⇧⌘Z</kbd> undo/redo · values are masked to their shape (A=upper a=lower 9=digit). Then rerun <code>notes-audit-export run</code>.</span></header>
-<main id="list"></main><div class="toast" id="toast"></div>
+<kbd>U</kbd> unsure (stays held) · <kbd>M</kbd> more context · <kbd>⌫</kbd> clear · <kbd>⌘Z</kbd>/<kbd>⇧⌘Z</kbd> undo/redo · values are masked to their shape (A=upper a=lower 9=digit). Then rerun <code>notes-audit-export run</code>.</span></header>
+<main><div class="summary" id="summary"></div><div id="list"></div></main><div class="toast" id="toast"></div>
 <script>
 const ITEMS = __ITEMS__; let DEC = __DECISIONS__; let NOTES = __NOTES__;
-const LABEL = {redact:"redact span", exclude:"drop whole note", allowlist:"allow value"};
+const LABEL = {redact:"redact span", exclude:"drop whole note", allowlist:"allow value", unsure:"unsure (stays held)"};
+const expanded = new Set();
 let cur = 0; const undo = [], redo = [];
 const $ = s => document.querySelector(s);
 function keyFor(it, a){ return a === "exclude" ? it.note_id : it.id; }
@@ -177,8 +185,9 @@ function render(){
     html += `<section class="f${i===cur?" cur":""}" data-i="${i}">
       <div class="top"><span class="sev ${it.severity}">${it.severity}</span><span>${it.kind}</span>
       <span class="det">${it.detector} · line ${it.line} · ${it.masked} · id ${it.id}</span></div>
-      ${it.excerpt ? `<pre>${it.excerpt}</pre>` : ""}
-      <div class="acts">${["redact","exclude","allowlist"].map(a=>`<button data-a="${a}" class="${st===a?"on":""}">${LABEL[a]}</button>`).join("")}
+      ${it.excerpt ? `<pre>${expanded.has(it.id) ? it.more : it.excerpt}</pre>
+      <button class="more" data-more="${it.id}">${expanded.has(it.id) ? "less context" : "more context"}</button>` : ""}
+      <div class="acts">${["redact","exclude","allowlist","unsure"].map(a=>`<button data-a="${a}" class="${st===a?"on":""}">${LABEL[a]}</button>`).join("")}
       <span class="state">${st ? "decided: " + LABEL[st] : "undecided"}</span></div>
       <textarea data-n="${it.id}" rows="1" placeholder="Note (optional, stays on this Mac)">${esc(typed[it.id] ?? NOTES[it.id] ?? "")}</textarea>
       <div class="nstate" id="ns-${it.id}"></div></section>`;
@@ -224,12 +233,29 @@ document.addEventListener("focusout", e => {
   const t = e.target.closest("textarea[data-n]"); if (!t) return;
   clearTimeout(timers[t.dataset.n]); if ((NOTES[t.dataset.n] || "") !== t.value.trim()) saveNote(t.dataset.n, t.value);
 });
+async function submit(){
+  const b = $("#submit"); b.disabled = true; b.textContent = "Applying… (~30 s)";
+  $("#summary").textContent = "Re-running the audit with your decisions (fast mode, nothing is released)…";
+  const r = await fetch("/submit", {method:"POST"});
+  b.disabled = false; b.textContent = "Submit decisions";
+  if (!r.ok){ $("#summary").textContent = "Submit failed: " + await r.text(); return; }
+  const s = await r.json();
+  ITEMS.length = 0; s.items.forEach(x => ITEMS.push(x)); cur = 0; expanded.clear();
+  const c = s.counts;
+  $("#summary").innerHTML = `<b>Applied.</b> ${c.held} note(s) still held (${s.items.length} finding(s): unsure or undecided) · `
+    + `${c.excluded} dropped · ${c.release} would be released with redactions applied. Run ${esc(s.run_id)}. `
+    + (s.items.length ? "Remaining findings are listed below." : "Nothing is left to decide.");
+  render(); window.scrollTo(0, 0);
+}
 function toast(m){ const t=$("#toast"); t.textContent=m; t.classList.add("show"); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),1200); }
 function move(d){ cur = Math.max(0, Math.min(ITEMS.length-1, cur+d)); render(); document.querySelector(`[data-i="${cur}"]`)?.scrollIntoView({block:"nearest"}); }
 document.addEventListener("click", e => {
   const b = e.target.closest("button[data-a]"); const sec = e.target.closest("section.f");
   if (sec) cur = +sec.dataset.i;
   if (e.target.closest("textarea")) return;
+  const m = e.target.closest("button[data-more]");
+  if (m){ expanded.has(m.dataset.more) ? expanded.delete(m.dataset.more) : expanded.add(m.dataset.more); render(); return; }
+  if (e.target.closest("#submit")){ submit(); return; }
   if (b) decide(cur, b.dataset.a); else if (sec) render();
 });
 document.addEventListener("keydown", e => {
@@ -242,6 +268,8 @@ document.addEventListener("keydown", e => {
   else if (k === "r") decide(cur, "redact");
   else if (k === "d") decide(cur, "exclude");
   else if (k === "a") decide(cur, "allowlist");
+  else if (k === "u") decide(cur, "unsure");
+  else if (k === "m"){ const id = ITEMS[cur]?.id; if (id){ expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); } }
   else if (k === "backspace" || k === "delete"){ const st = stateOf(ITEMS[cur]); if (st) decide(cur, st); }
   else if (k === "escape"){ document.activeElement?.blur(); }
 });
@@ -270,7 +298,7 @@ def tailnet() -> tuple[str, list[str]] | None:
 
 def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port: int = 0,
           tailscale: bool = False) -> None:
-    items = collect(run_dir, show_all)
+    state = {"run_dir": run_dir, "items": collect(run_dir, show_all)}
     decisions = load_decisions()
     bind, allowed_hosts = "127.0.0.1", {"127.0.0.1", "localhost"}
     if tailscale:
@@ -292,7 +320,7 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             if self.path != "/":
                 self.send_error(404)
                 return
-            body = (PAGE.replace("__ITEMS__", json.dumps(items).replace("</", "<\\/"))
+            body = (PAGE.replace("__ITEMS__", json.dumps(state["items"]).replace("</", "<\\/"))
                         .replace("__DECISIONS__", json.dumps(load_decisions()))
                         .replace("__NOTES__", json.dumps(load_decisions(REVIEW_NOTES)).replace("</", "<\\/"))).encode()
             self.send_response(200)
@@ -302,9 +330,11 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.path not in ("/decide", "/note") or self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
+            if self.path not in ("/decide", "/note", "/submit") or self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
                 self.send_error(403)
                 return
+            if self.path == "/submit":
+                return self._submit()
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 key = str(req["key"])
@@ -327,10 +357,31 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             self.end_headers()
             self.wfile.write(body)
 
+    def _submit(self):
+        """Re-run the audit (fast, audit-only: nothing is released) so decisions take effect,
+        then point the page at the new run's remaining held findings."""
+        import subprocess
+        import sys
+        res = subprocess.run([sys.executable, "-m", "notes_audit_export", "--json", "run", "--mode", "audit-only", "--fast"],
+                             capture_output=True, text=True, timeout=900)
+        try:
+            out = json.loads(res.stdout.strip().splitlines()[-1])
+        except Exception:
+            self.send_error(500, f"audit run failed: {res.stderr.strip()[-300:]}")
+            return
+        state["run_dir"] = Path(out["quarantine_dir"])
+        state["items"] = collect(state["run_dir"], show_all)
+        body = json.dumps({"run_id": out["run_id"], "counts": out["counts"], "items": state["items"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    H._submit = _submit
     srv = ThreadingHTTPServer((bind, port), H)
     host = sorted(allowed_hosts, key=len)[-1] if tailscale else "127.0.0.1"
     url = f"http://{host}:{srv.server_address[1]}/"
-    print(f"review: {len(items)} finding(s) from {run_dir.name} at {url}  (Ctrl-C to stop)", flush=True)
+    print(f"review: {len(state['items'])} finding(s) from {run_dir.name} at {url}  (Ctrl-C to stop)", flush=True)
     if decisions:
         print(f"review: {len(decisions)} existing decision(s) loaded from {DECISIONS}", flush=True)
     if open_browser:

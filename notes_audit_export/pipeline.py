@@ -141,7 +141,7 @@ def gate(findings: list[Finding], index: dict, cfg: dict, resolve_high: str | No
                 if p["action"] == "release":
                     p["action"] = "held"
                 p["redact"].append(f)
-                annotated.append((fid, f, "HELD — needs decision"))
+                annotated.append((fid, f, "HELD — reviewer unsure" if dec == "unsure" else "HELD — needs decision"))
         elif f.severity != HIGH and pol["medium"] == "quarantine" and dec != "redact":
             if p["action"] == "release":
                 p["action"] = "held"
