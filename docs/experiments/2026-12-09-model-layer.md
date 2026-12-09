@@ -50,3 +50,20 @@ flags from 15 to 5 per 90 at the same catch rate. That is a policy decision for 
 miss: "first pet was X" with no keyword the sweep recognises as a security answer.
 
 Human verdict: pending.
+
+## Real corpus run (audit-only, 2026-12-09T19-04-06Z)
+
+2,908 eligible notes, Qwen3-4B with the masked judge, about 31 min in total:
+
+| stage | result | time |
+|---|---|---|
+| deterministic (P1) | 80 findings | ~15 s |
+| GLiNER-PII | +42 spans | 820 s |
+| LLM sweep (cue-bearing chunks, 1,552 calls) | +21 spans | 990 s |
+| adjudicator (96 heuristic/GLiNER MEDIUMs) | 12 dismissed | 43 s |
+
+Net: 131 findings, 15 notes held (unchanged; HIGH findings never go to the model), 12 dismissals
+listed in the report. Wall time is dominated by GLiNER (about 0.28 s per note on CPU) and the
+sweep. Both now log progress every 250 notes. A rerun could cut GLiNER time by skipping notes
+with no cue words, but that would weaken the "primary detector over everything" design, so it
+was left alone.
