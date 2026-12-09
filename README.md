@@ -52,7 +52,8 @@ source sha256), plus `report.md`, `findings.json`, `manifest.json` and `run.log`
 - The report lists every finding by note, with type, detector, line and a mask (first/last 2
   characters, length, hash). It never shows the value. Decide held findings in
   `notes-audit-export review`: a page on 127.0.0.1 showing each finding with ±2 lines of context,
-  the value masked to its shape, one click (or R / D / A) per finding, and ⌘Z to undo. Choices go to
+  the value masked to its shape, one click (or R / D / A) per finding, and ⌘Z to undo. Each finding also has a free-text note field
+  (saved to `~/.notes-audit-export/review-notes.json`, local only, never exported). Choices go to
   `~/.notes-audit-export/decisions.json` (locked, atomic writes, rolling `.bak`), and the next `run`
   applies them. Or add a line to `~/.notes-audit-export/notes-export.toml` by hand:
 

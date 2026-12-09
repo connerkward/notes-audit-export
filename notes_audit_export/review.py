@@ -27,6 +27,7 @@ from pathlib import Path
 from .model import shape
 
 DECISIONS = Path.home() / ".notes-audit-export/decisions.json"
+REVIEW_NOTES = Path.home() / ".notes-audit-export/review-notes.json"   # free-text notes per finding; local only
 ACTIONS = {"redact", "exclude", "allowlist"}
 
 
@@ -49,6 +50,7 @@ def load_decisions(path: Path | None = None) -> dict:
 
 
 def set_decision(key: str, action: str | None, path: Path | None = None) -> dict:
+    """Set (or with None, clear) one key in a locked, atomic, backed-up JSON store."""
     path = path or DECISIONS
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as lk:
@@ -146,6 +148,9 @@ button[data-a=redact].on{background:var(--redact);color:#fff;border-color:var(--
 button[data-a=exclude].on{background:var(--excl);color:#fff;border-color:var(--excl)}
 button[data-a=allowlist].on{background:var(--allow);color:#fff;border-color:var(--allow)}
 .state{font-size:12px;color:var(--mute)}
+textarea{width:100%;min-height:44px;resize:vertical;font:14px/1.45 ui-sans-serif,sans-serif;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:4px;padding:8px 10px}
+textarea:focus{outline:none;border-color:#8c8169;background:#fffef9}
+.nstate{font-size:11px;color:var(--mute);min-height:14px}
 .toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:5px;font-size:13px;opacity:0;transition:opacity .2s}
 .toast.show{opacity:1}
 @media (max-width:600px){header{position:static}.f{scroll-margin-top:16px}header,main{padding-left:16px;padding-right:16px}button{flex:1 1 30%}}
@@ -155,13 +160,14 @@ button[data-a=allowlist].on{background:var(--allow);color:#fff;border-color:var(
 <kbd>⌫</kbd> clear · <kbd>⌘Z</kbd>/<kbd>⇧⌘Z</kbd> undo/redo · values are masked to their shape (A=upper a=lower 9=digit). Then rerun <code>notes-audit-export run</code>.</span></header>
 <main id="list"></main><div class="toast" id="toast"></div>
 <script>
-const ITEMS = __ITEMS__; let DEC = __DECISIONS__;
+const ITEMS = __ITEMS__; let DEC = __DECISIONS__; let NOTES = __NOTES__;
 const LABEL = {redact:"redact span", exclude:"drop whole note", allowlist:"allow value"};
 let cur = 0; const undo = [], redo = [];
 const $ = s => document.querySelector(s);
 function keyFor(it, a){ return a === "exclude" ? it.note_id : it.id; }
 function stateOf(it){ if (DEC[it.note_id] === "exclude") return "exclude"; return DEC[it.id] || null; }
 function render(){
+  const typed = {}; document.querySelectorAll("textarea[data-n]").forEach(t => typed[t.dataset.n] = t.value);
   const done = ITEMS.filter(stateOf).length;
   $("#meta").textContent = `${done} of ${ITEMS.length} decided · saved to ~/.notes-audit-export/decisions.json`;
   let html = "", last = null;
@@ -173,7 +179,9 @@ function render(){
       <span class="det">${it.detector} · line ${it.line} · ${it.masked} · id ${it.id}</span></div>
       ${it.excerpt ? `<pre>${it.excerpt}</pre>` : ""}
       <div class="acts">${["redact","exclude","allowlist"].map(a=>`<button data-a="${a}" class="${st===a?"on":""}">${LABEL[a]}</button>`).join("")}
-      <span class="state">${st ? "decided: " + LABEL[st] : "undecided"}</span></div></section>`;
+      <span class="state">${st ? "decided: " + LABEL[st] : "undecided"}</span></div>
+      <textarea data-n="${it.id}" rows="1" placeholder="Note (optional, stays on this Mac)">${esc(typed[it.id] ?? NOTES[it.id] ?? "")}</textarea>
+      <div class="nstate" id="ns-${it.id}"></div></section>`;
   });
   $("#list").innerHTML = html || "<p>Nothing is held. Nothing to review.</p>";
 }
@@ -199,15 +207,33 @@ async function restore(e, stack){
   await send(it.note_id, e.prevNote === "exclude" ? "exclude" : null);
   await send(it.id, e.prevId); cur = e.i; render();
 }
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+const timers = {};
+async function saveNote(id, text){
+  const r = await fetch("/note", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({key:id, text})});
+  const el = document.getElementById("ns-" + id);
+  if (!r.ok){ if (el) el.textContent = "not saved: " + await r.text(); return; }
+  NOTES = await r.json(); if (el) el.textContent = text.trim() ? "saved" : "cleared";
+}
+document.addEventListener("input", e => {
+  const t = e.target.closest("textarea[data-n]"); if (!t) return;
+  const id = t.dataset.n; document.getElementById("ns-" + id).textContent = "…";
+  clearTimeout(timers[id]); timers[id] = setTimeout(() => saveNote(id, t.value), 600);
+});
+document.addEventListener("focusout", e => {
+  const t = e.target.closest("textarea[data-n]"); if (!t) return;
+  clearTimeout(timers[t.dataset.n]); if ((NOTES[t.dataset.n] || "") !== t.value.trim()) saveNote(t.dataset.n, t.value);
+});
 function toast(m){ const t=$("#toast"); t.textContent=m; t.classList.add("show"); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),1200); }
 function move(d){ cur = Math.max(0, Math.min(ITEMS.length-1, cur+d)); render(); document.querySelector(`[data-i="${cur}"]`)?.scrollIntoView({block:"nearest"}); }
 document.addEventListener("click", e => {
   const b = e.target.closest("button[data-a]"); const sec = e.target.closest("section.f");
   if (sec) cur = +sec.dataset.i;
+  if (e.target.closest("textarea")) return;
   if (b) decide(cur, b.dataset.a); else if (sec) render();
 });
 document.addEventListener("keydown", e => {
-  if (e.target.matches("input,textarea,[contenteditable]")) return;
+  if (e.target.matches("input,textarea,[contenteditable]")){ if (e.key === "Escape") e.target.blur(); return; }
   const k = e.key.toLowerCase();
   if ((e.metaKey||e.ctrlKey) && k === "z"){ e.preventDefault(); const s = e.shiftKey ? redo : undo, o = e.shiftKey ? undo : redo; const x = s.pop(); if (x) restore(x, o); return; }
   if (e.metaKey||e.ctrlKey||e.altKey) return;
@@ -267,7 +293,8 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
                 self.send_error(404)
                 return
             body = (PAGE.replace("__ITEMS__", json.dumps(items).replace("</", "<\\/"))
-                        .replace("__DECISIONS__", json.dumps(load_decisions()))).encode()
+                        .replace("__DECISIONS__", json.dumps(load_decisions()))
+                        .replace("__NOTES__", json.dumps(load_decisions(REVIEW_NOTES)).replace("</", "<\\/"))).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -275,15 +302,22 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.path != "/decide" or self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
+            if self.path not in ("/decide", "/note") or self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
                 self.send_error(403)
                 return
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-                key, action = str(req["key"]), req.get("action")
-                if action is not None and action not in ACTIONS:
-                    raise ValueError(f"bad action {action!r}")
-                data = set_decision(key, action)
+                key = str(req["key"])
+                if self.path == "/note":
+                    text = str(req.get("text") or "").strip()
+                    if len(text) > 4000:
+                        raise ValueError("note too long (max 4000 chars)")
+                    data = set_decision(key, text or None, REVIEW_NOTES)
+                else:
+                    action = req.get("action")
+                    if action is not None and action not in ACTIONS:
+                        raise ValueError(f"bad action {action!r}")
+                    data = set_decision(key, action)
             except Exception as e:
                 self.send_error(400, str(e))
                 return
