@@ -30,7 +30,9 @@ signed_urls = true           # presigned URLs, password-reset / magic links
 high_entropy = true          # unexplained high-entropy strings
 
 [scanners]
-gitleaks = "8.30.1"          # exact versions; a drift aborts the run
+betterleaks = "1.10.1"       # gitleaks successor by its author; typed provider rules (HIGH)
+"entire-redact" = "v0.13.6"  # github.com/entireio/cli/redact via tools/entire-redact (Betterleaks inside)
+# exact versions; a drift aborts the run
 "detect-secrets" = "1.5.0"
 
 [model]

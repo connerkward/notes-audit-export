@@ -31,7 +31,7 @@ def hard_canaries():
     w = lambda: R.choice(WORDS)  # noqa: E731
     cases = [
         ("wifi prose", lambda v: f"the wifi at mom's place is {v} btw", f"{w()}{D(4)}"),
-        ("login slash", lambda v: f"Netflix login: conner.w / {v}", f"{w().lower()}{D(3)}!"),
+        ("login slash", lambda v: f"Netflix login: jamie.w / {v}", f"{w().lower()}{D(3)}!"),
         ("garage code", lambda v: f"garage opener code {v}, side gate too", D(4)),
         ("backup codes", lambda v: f"google backup codes: {v}", f"{D(4)}-{D(4)} {D(4)}-{D(4)} {D(4)}-{D(4)}"),
         ("maiden name", lambda v: f"Mother's maiden name? {v}", R.choice(NAMES)),

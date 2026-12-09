@@ -10,15 +10,17 @@ It works on its own at the terminal, and it is the engine behind the
 [Rich Notes Bridge](https://github.com/connerkward/muse-apple-notes-rich-bridge)
 `export_all` op. The bridge only triggers this CLI, so the two never drift apart.
 
-Spec: `central/wikis/projects/notes-mass-export-audit.md`. P0 to P2 are built here; P1 still lacks some of
-the spec's nine-pass detectors (shell-stdin secrets, JDBC/DSN strings, extra provider prefixes). P3 is not started.
+Spec: `central/wikis/projects/notes-mass-export-audit.md`. P0 to P2 are built here, with the deterministic
+layer on off-the-shelf engines (Betterleaks, Entire's redaction pipeline, detect-secrets). P3 (attachments) is not started:
+every export says so in a `notice`.
 
 ## Install
 
 ```bash
-brew install gitleaks                    # pinned 8.30.1
+brew install betterleaks go              # Betterleaks pinned 1.10.1
 uv tool install detect-secrets==1.5.0    # pinned 1.5.0
-uv tool install -e ~/dev/notes-audit-export
+(cd tools/entire-redact && go build)     # Entire's redaction pipeline, pinned entireio/cli v0.13.6
+uv tool install -e '.[model]'            # the model extra is for the local-model layer
 ```
 
 Python 3.11+, stdlib only. Scanner versions are pinned in the config. A missing or different
@@ -30,6 +32,8 @@ version aborts the run instead of quietly skipping a layer.
 notes-audit-export inventory                    # dry run: counts, folders, sizes, ids. No bodies.
 notes-audit-export run --mode audit-only        # full scan, masked report, nothing released
 notes-audit-export run                          # export-clean: redact, self-scan, release
+notes-audit-export run --fast                   # same, without the model layer (~25 s instead of ~30 min)
+notes-audit-export review                       # local page to decide held findings (127.0.0.1 only)
 notes-audit-export scan <dir>                   # run the scanner stack over any directory
 ```
 
@@ -43,8 +47,11 @@ source sha256), plus `report.md`, `findings.json`, `manifest.json` and `run.log`
 - **MEDIUM** findings (prose passwords, PINs/codes, signed URLs, high-entropy strings,
   security answers) are **redacted** in place as `[REDACTED:<type>:#<hash>]`, and the note is released.
 - The report lists every finding by note, with type, detector, line and a mask (first/last 2
-  characters, length, hash). It never shows the value. To act on one, add a line to
-  `~/.notes-audit-export/notes-export.toml`:
+  characters, length, hash). It never shows the value. Decide held findings in
+  `notes-audit-export review`: a page on 127.0.0.1 showing each finding with ±2 lines of context,
+  the value masked to its shape, one click (or R / D / A) per finding, and ⌘Z to undo. Choices go to
+  `~/.notes-audit-export/decisions.json` (locked, atomic writes, rolling `.bak`), and the next `run`
+  applies them. Or add a line to `~/.notes-audit-export/notes-export.toml` by hand:
 
   ```toml
   [decisions]
@@ -65,7 +72,7 @@ source sha256), plus `report.md`, `findings.json`, `manifest.json` and `run.log`
 |---|---|---|
 | 0 Inventory | Two independent sources must **both** clear a note: Notes scripting (locked, shared, Recently Deleted) and `NoteStore.sqlite` (password-protected, crypto tag, trash folder, deletion mark, share data on the note or any parent folder). Disagreement means exclusion. | `inventory.py` |
 | 1 Stage | Read-only snapshot of `NoteStore.sqlite` → protobuf decode → Markdown (headings, lists, checklists, tables, links, code). Locked notes are never decoded. The snapshot is deleted when the run ends. | `notestore.py` |
-| 2 Scan | Custom structural rules (`scan/structural.py`) + gitleaks (default rules) + detect-secrets (`--no-verify`, since its verification step would send candidates to provider APIs). | `scan/` |
+| 2 Scan | Off-the-shelf first. **Betterleaks** (gitleaks' successor, by gitleaks' author): typed provider-rule hits, HIGH. **Entire's redaction pipeline** (`entireio/cli/redact` via `tools/entire-redact`): entropy with digest/ID exemptions, provider prefixes, credentialed URIs, JDBC/DSN/ODBC/Oracle connection strings, shell-stdin `secrets put` literals, `DB_PASSWORD=` / bearer values. Always redacted, MEDIUM. **detect-secrets** (`--no-verify`, since its verification step would send candidates to provider APIs). Plus our rules for what is specific to personal notes (`scan/structural.py`): seed phrases, prose passwords, PINs and codes, cards, bank numbers, password-manager exports, security answers. | `scan/` |
 | 4 Gate | HIGH → held, MEDIUM → redact (configurable), per-finding decisions, allowlist. | `pipeline.gate` |
 | 5 Redact | In-place spans. The local `redaction-map.json` (hash, type, location; never values) stays in quarantine. | `pipeline.redact` |
 | 6 Verify | The whole finished output (notes, report, findings, manifest, run log) is re-scanned with every layer. Any hit means **nothing is released**. | `pipeline.run` |
@@ -104,9 +111,10 @@ run log records the skip.
 - **Cue-gated sweep:** chunks containing words like wifi, code, backup, lockbox or maiden go to the
   LLM, which names secret values. A value is used only if it appears verbatim in the chunk.
 - **Adjudicator:** rules on MEDIUM hits from the heuristic rules and GLiNER, and can **only
-  dismiss** them. HIGH findings and gitleaks/detect-secrets hits are never sent to it. By default
-  it sees ±2 lines with the candidate replaced by its character shape (`Aaaa…-99`).
-  `judge_masked = false` shows it the value; that stays on the Mac but is a policy choice.
+  dismiss** them. HIGH findings and Betterleaks, Entire and detect-secrets hits are never sent to
+  it. It sees ±2 lines of context including the candidate value (Conner's call, 2026-12-09: on the
+  benchmark this cut false flags from 15 to 5 per 90 at the same catch rate; the value never leaves
+  the Mac). `judge_masked = true` hides the value and shows only its character shape (`Aaaa…-99`).
 - The endpoint must be loopback, or the run aborts.
 
 Benchmark: `bench/model_bench.py`. The results and the choice of model are in

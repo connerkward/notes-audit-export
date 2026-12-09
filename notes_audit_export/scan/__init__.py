@@ -1,4 +1,13 @@
-"""The deterministic scan layer: structural rules + gitleaks + detect-secrets.
+"""The deterministic scan layer: Betterleaks + Entire's redaction pipeline + detect-secrets + our structural rules.
+
+Betterleaks (gitleaks' successor, pinned) gives typed provider-rule hits: HIGH, hold the note.
+
+Entire (github.com/entireio/cli/redact, pinned, via tools/entire-redact) runs entropy
+scoring with digest/ID exemptions, Betterleaks' provider rules, provider prefixes,
+credentialed URIs, DB connection strings, shell-stdin secret literals and bounded
+credential values. Our structural rules cover what is specific to personal notes
+(seed phrases, prose passwords, PINs/codes, cards, bank numbers, password-manager
+exports, security answers).
 
 All three run offline. Scanner versions are pinned in config; a missing or
 drifted scanner aborts the run (fail closed) rather than silently skipping a
@@ -25,8 +34,8 @@ from .structural import HIGH, MEDIUM, REDACTION_RE
 FRONTMATTER_SAFE_RE = r"^(?:note_id|source_sha256|created|modified): "
 _FM_SAFE = re.compile(FRONTMATTER_SAFE_RE)
 
-GITLEAKS_KIND = "api_key"
-_BIN_DIRS = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local/bin"]
+_BIN_DIRS = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local/bin",
+             Path(__file__).resolve().parents[2] / "tools/entire-redact"]
 
 
 class ScannerError(RuntimeError):
@@ -79,7 +88,7 @@ def _mk(rel: str, text: str, s: int, e: int, kind: str, sev: str, det: str) -> F
 def check_versions(cfg: dict) -> dict:
     want = cfg["scanners"]
     got = {}
-    for tool, args in (("gitleaks", ["version"]), ("detect-secrets", ["--version"])):
+    for tool, args in (("betterleaks", ["version"]), ("entire-redact", ["--version"]), ("detect-secrets", ["--version"])):
         # launchd jobs (the bridge) run with a minimal PATH; look in the usual install dirs too
         exe = shutil.which(tool) or next((str(d / tool) for d in _BIN_DIRS if (d / tool).exists()), "")
         if not exe:
@@ -91,9 +100,9 @@ def check_versions(cfg: dict) -> dict:
     return got
 
 
-def _gitleaks(root: Path, exe: str) -> list[dict]:
+def _betterleaks(root: Path, exe: str) -> list[dict]:
     with tempfile.TemporaryDirectory(dir=root.parent) as td:
-        conf = Path(td, "gitleaks.toml")
+        conf = Path(td, "betterleaks.toml")
         conf.write_text(
             "[extend]\nuseDefault = true\n\n"
             "[[allowlists]]\ndescription = \"tool-generated frontmatter\"\nregexTarget = \"line\"\n"
@@ -105,8 +114,55 @@ def _gitleaks(root: Path, exe: str) -> list[dict]:
                               "json", "--report-path", str(report), "--exit-code", "0", "--log-level", "error"],
                              capture_output=True, text=True)
         if res.returncode != 0:
-            raise ScannerError(f"gitleaks failed: {res.stderr.strip()[:500]}")
+            raise ScannerError(f"betterleaks failed: {res.stderr.strip()[:500]}")
         return json.loads(report.read_text() or "[]")
+
+
+def _entire(root: Path, exe: str) -> dict[str, str]:
+    res = subprocess.run([exe, str(root)], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise ScannerError(f"entire-redact failed: {res.stderr.strip()[:500]}")
+    return json.loads(res.stdout)
+
+
+def entire_spans(orig: str, red: str) -> list[tuple[int, int]] | None:
+    """Map Entire's REDACTED placeholders back to spans of `orig`.
+
+    The literal text between placeholders must appear in order in `orig`; the
+    gaps are the redacted spans. The result is verified by rebuilding Entire's
+    output from the spans; returns None if that fails (caller holds the whole
+    note: fail closed). Our own [REDACTED:kind:#hash] tokens are neutralised on
+    both sides first so their word "REDACTED" is not mistaken for Entire's."""
+    neutral = lambda t: REDACTION_RE.sub(lambda m: m.group().replace("REDACTED", "RXDACTED"), t)  # noqa: E731
+    o, r = neutral(orig), neutral(red)
+    if r == o:
+        return []
+    segs = r.split(ENTIRE_PLACEHOLDER)
+    if not o.startswith(segs[0]):
+        return None
+    spans, pos = [], len(segs[0])
+    for seg in segs[1:-1]:
+        if seg == "":
+            continue
+        j = o.find(seg, pos + 1)
+        if j == -1:
+            return None
+        spans.append((pos, j))
+        pos = j + len(seg)
+    last = segs[-1]
+    end = len(o) - len(last)
+    if not o.endswith(last) or end <= pos:
+        return None
+    spans.append((pos, end))
+    rebuilt, prev = [], 0
+    for a, b in spans:
+        rebuilt += [o[prev:a], ENTIRE_PLACEHOLDER]
+        prev = b
+    rebuilt.append(o[prev:])
+    return spans if "".join(rebuilt) == r else None
+
+
+ENTIRE_PLACEHOLDER = "REDACTED"
 
 
 def _detect_secrets(root: Path, exe: str) -> dict:
@@ -154,7 +210,7 @@ def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
 
     if external:
         exes = check_versions(cfg)
-        for leak in _gitleaks(root, exes["gitleaks"]):
+        for leak in _betterleaks(root, exes["betterleaks"]):
             rel = os.path.relpath(leak["File"], root)
             text = texts.get(rel)
             secret = leak.get("Secret") or ""
@@ -166,7 +222,26 @@ def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
                 s = text.find(secret)
             if s == -1:
                 continue
-            findings.append(_mk(rel, text, s, s + len(secret), GITLEAKS_KIND, HIGH, f"gitleaks:{leak['RuleID']}"))
+            findings.append(_mk(rel, text, s, s + len(secret), "api_key", HIGH, f"betterleaks:{leak['RuleID']}"))
+
+        for rel, red in _entire(root, exes["entire-redact"]).items():
+            text = texts.get(rel)
+            if text is None:
+                continue
+            spans = entire_spans(text, red)
+            if spans is None:
+                fm = re.match(r"\A---\n.*?\n---\n", text, re.S)
+                spans = [(fm.end() if fm else 0, len(text))]
+                det = "entire:unmappable-whole-note"
+            else:
+                det = "entire:redact"
+            for s_, e_ in spans:
+                if text[s_:e_].strip():
+                    # Entire does not say which pass fired. Typed HIGH rules (Betterleaks, detect-secrets,
+                    # structural) hold the note; Entire's remaining spans are always redacted (MEDIUM) and
+                    # are never sent to the model adjudicator.
+                    sev = HIGH if det.endswith("whole-note") else MEDIUM
+                    findings.append(_mk(rel, text, s_, e_, "secret", sev, det))
 
         for rel, hits in _detect_secrets(root, exes["detect-secrets"]).items():
             text = texts.get(rel)
@@ -184,4 +259,9 @@ def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
                 sev = HIGH if h["type"] not in ("Base64 High Entropy String", "Hex High Entropy String") else MEDIUM
                 findings.append(_mk(rel, text, s, e, "secret", sev, f"detect-secrets:{h['type']}"))
 
-    return [f for f in findings if not _safe_line(texts[f.file], f.start)]
+    tokens = {rel: [(m.start(), m.end()) for m in REDACTION_RE.finditer(t)] for rel, t in texts.items()}
+
+    def ours(f):  # a piece of one of our own [REDACTED:kind:#hash] tokens
+        return any(a <= f.start and f.end <= b for a, b in tokens[f.file])
+
+    return [f for f in findings if not _safe_line(texts[f.file], f.start) and not ours(f)]

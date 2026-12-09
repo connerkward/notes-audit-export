@@ -22,6 +22,9 @@ def load(path: Path | None = None) -> dict:
         cfg["_source"] = str(user)
     else:
         cfg["_source"] = str(DEFAULTS_FILE)
+    # decisions made in the review page (notes-audit-export review) override/extend [decisions]
+    from .review import load_decisions
+    cfg.setdefault("decisions", {}).update(load_decisions(user.parent / "decisions.json"))
     for k in ("quarantine", "release", "log"):
         cfg["paths"][k] = Path(cfg["paths"][k]).expanduser()
     return cfg

@@ -26,6 +26,11 @@ def main(argv=None) -> int:
     r.add_argument("--confirm-raw", default="", help=f'required for export-raw: "{pipeline.RAW_CONFIRM}"')
     r.add_argument("--fast", "--no-model", dest="no_model", action="store_true",
                    help="skip the local-model layer: ~25 s instead of ~30 min (logged; use for quick checks)")
+    v = sub.add_parser("review", help="local page to decide held findings (127.0.0.1 only)")
+    v.add_argument("--run", help="run id (default: latest audited run in quarantine)")
+    v.add_argument("--all", action="store_true", help="show every finding, not only held ones")
+    v.add_argument("--no-open", action="store_true", help="don't open a browser")
+    v.add_argument("--port", type=int, default=0)
     s = sub.add_parser("scan", help="run the full scanner stack over any directory")
     s.add_argument("dir", type=Path)
     a = ap.parse_args(argv)
@@ -37,6 +42,15 @@ def main(argv=None) -> int:
         cfg["paths"]["release"] = a.release.expanduser()
 
     try:
+        if a.cmd == "review":
+            from .review import serve
+            q = cfg["paths"]["quarantine"]
+            runs = sorted(p for p in q.glob("*/findings.json")) if not a.run else [q / a.run / "findings.json"]
+            if not runs or not runs[-1].exists():
+                print(f"no audited run with findings.json under {q}", file=sys.stderr)
+                return 1
+            serve(runs[-1].parent, show_all=a.all, open_browser=not a.no_open, port=a.port)
+            return 0
         if a.cmd == "scan":
             fs = scan_tree(a.dir, cfg)
             for f in fs:

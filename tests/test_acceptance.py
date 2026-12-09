@@ -2,7 +2,7 @@
 
 Canary secrets are generated fresh per run (never committed), so the repo
 itself never contains anything a scanner or push-protection would flag.
-Runs the real scanner stack (gitleaks + detect-secrets must be installed).
+Runs the real scanner stack (entire-redact + detect-secrets must be installed).
 Live test against the real Notes store runs only with NOTES_LIVE=1.
 """
 from __future__ import annotations

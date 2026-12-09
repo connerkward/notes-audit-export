@@ -56,6 +56,5 @@ def findings_json(index, annotated) -> str:
     for fid, f, action in annotated:
         d = f.to_dict()
         d.update(id=fid, note_id=index[f.file].note_id, action=action)
-        d.pop("start"), d.pop("end")
         rows.append(d)
     return json.dumps(rows, indent=1)
