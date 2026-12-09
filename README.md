@@ -36,6 +36,7 @@ notes-audit-export run --mode audit-only        # full scan, masked report, noth
 notes-audit-export run                          # export-clean: redact, self-scan, release
 notes-audit-export run --fast                   # same, without the model layer (~25 s instead of ~30 min)
 notes-audit-export review                       # local page to decide held findings (127.0.0.1 only)
+notes-audit-export review --tailscale           # same, on this Mac's Tailscale address only (phone; not the LAN)
 notes-audit-export scan <dir>                   # run the scanner stack over any directory
 ```
 

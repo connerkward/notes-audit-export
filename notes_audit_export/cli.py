@@ -31,6 +31,8 @@ def main(argv=None) -> int:
     v.add_argument("--all", action="store_true", help="show every finding, not only held ones")
     v.add_argument("--no-open", action="store_true", help="don't open a browser")
     v.add_argument("--port", type=int, default=0)
+    v.add_argument("--tailscale", action="store_true",
+                   help="serve on this Mac's Tailscale address only (reachable from your tailnet, not the LAN)")
     s = sub.add_parser("scan", help="run the full scanner stack over any directory")
     s.add_argument("dir", type=Path)
     a = ap.parse_args(argv)
@@ -49,7 +51,7 @@ def main(argv=None) -> int:
             if not runs or not runs[-1].exists():
                 print(f"no audited run with findings.json under {q}", file=sys.stderr)
                 return 1
-            serve(runs[-1].parent, show_all=a.all, open_browser=not a.no_open, port=a.port)
+            serve(runs[-1].parent, show_all=a.all, open_browser=not a.no_open, port=a.port, tailscale=a.tailscale)
             return 0
         if a.cmd == "scan":
             fs = scan_tree(a.dir, cfg)

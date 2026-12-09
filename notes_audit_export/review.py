@@ -2,7 +2,8 @@
 
     notes-audit-export review [--run <run-id>] [--all]
 
-Serves on 127.0.0.1 only (never the LAN: the page shows note context). Each
+Serves on 127.0.0.1 only, or with --tailscale on this Mac's tailnet address only
+(never 0.0.0.0 / the LAN: the page shows note context). Each
 finding is shown with ±2 lines of context and the value MASKED to its
 character shape. Buttons write to ~/.notes-audit-export/decisions.json, which
 `run` merges into [decisions]. Rerun `notes-audit-export run` to apply.
@@ -222,15 +223,46 @@ render();
 </script></body></html>"""
 
 
-def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port: int = 0) -> None:
+def tailnet() -> tuple[str, list[str]] | None:
+    """(this Mac's Tailscale IPv4, its host names) or None if Tailscale is not running."""
+    import subprocess
+    for exe in ("tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        try:
+            res = subprocess.run([exe, "status", "--json"], capture_output=True, text=True, timeout=10)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            continue
+        if res.returncode == 0:
+            d = json.loads(res.stdout)
+            if d.get("BackendState") != "Running":
+                return None
+            s = d["Self"]
+            ip = next(a for a in s["TailscaleIPs"] if "." in a)
+            fq = s["DNSName"].rstrip(".")
+            return ip, [ip, fq, fq.split(".")[0]]
+    return None
+
+
+def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port: int = 0,
+          tailscale: bool = False) -> None:
     items = collect(run_dir, show_all)
     decisions = load_decisions()
+    bind, allowed_hosts = "127.0.0.1", {"127.0.0.1", "localhost"}
+    if tailscale:
+        ts = tailnet()
+        if not ts:
+            raise SystemExit("Tailscale is not running; cannot serve on the tailnet")
+        # bind to the tailnet address only: reachable from your tailnet devices, not the LAN
+        bind, names = ts
+        allowed_hosts = set(names)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
+            if self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
+                self.send_error(403)
+                return
             if self.path != "/":
                 self.send_error(404)
                 return
@@ -243,7 +275,7 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.path != "/decide" or self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):
+            if self.path != "/decide" or self.headers.get("Host", "").split(":")[0] not in allowed_hosts:
                 self.send_error(403)
                 return
             try:
@@ -261,8 +293,9 @@ def serve(run_dir: Path, show_all: bool = False, open_browser: bool = True, port
             self.end_headers()
             self.wfile.write(body)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
-    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    srv = ThreadingHTTPServer((bind, port), H)
+    host = sorted(allowed_hosts, key=len)[-1] if tailscale else "127.0.0.1"
+    url = f"http://{host}:{srv.server_address[1]}/"
     print(f"review: {len(items)} finding(s) from {run_dir.name} at {url}  (Ctrl-C to stop)", flush=True)
     if decisions:
         print(f"review: {len(decisions)} existing decision(s) loaded from {DECISIONS}", flush=True)
