@@ -1,0 +1,47 @@
+# notes-audit-export policy. Copy to ~/.notes-audit-export/notes-export.toml to
+# override; any key you leave out keeps the default below.
+#
+# Policy (2026-12-09): journals, health, financial data, rewards numbers,
+# travel and correspondence are ALLOWED. Anything that authenticates, recovers an
+# account, or moves money is BLOCKED. Locked notes and Recently Deleted are never
+# exported, whatever this file says.
+
+[paths]
+quarantine = "~/.notes-audit-export/quarantine"   # raw staging; never leaves the Mac
+release = "~/NotesExport"                          # clean output lands in <release>/<run-id>/
+log = "~/.notes-audit-export/runs.log"             # one line per run
+
+[exclude]
+shared_notes = true          # notes that are shared, or live in a shared folder
+folders = []                 # top-level or full folder paths, e.g. ["Work/HR"]
+
+[include]
+folders = []                 # empty = every folder; otherwise only these
+
+# Credential categories that are always blocked are not listed here (passwords,
+# keys, tokens, private keys, TOTP, seed phrases, password-manager exports,
+# credentialed URLs, cookies). These are the toggleable ones:
+[categories]
+payment_cards = true         # full card numbers + CVV
+bank_accounts = true         # account + routing numbers, IBAN
+pins_and_codes = true        # PINs, door/alarm/safe/gate codes
+security_answers = true      # security-question answers stated as facts
+signed_urls = true           # presigned URLs, password-reset / magic links
+high_entropy = true          # unexplained high-entropy strings
+
+[scanners]
+gitleaks = "8.30.1"          # exact versions; a drift aborts the run
+"detect-secrets" = "1.5.0"
+
+[policy]
+# HIGH findings hold their note in quarantine until you decide (below).
+# MEDIUM findings are redacted and the note continues.
+medium = "redact"            # "redact" | "quarantine"
+
+# Exact-value allowlist: the value hash (#xxxxxxxxxxxx in the report).
+allowlist = []
+
+# Per-finding decisions, keyed by finding id from the report:
+#   "<finding id>" = "redact" | "exclude" | "allowlist"
+# A whole-note decision is keyed by the note id: "x-coredata://…/p123" = "exclude".
+[decisions]

@@ -1,0 +1,68 @@
+"""notes-audit-export: audit and export Apple Notes with a fail-closed secrets gate."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import config, pipeline
+from .notestore import StoreAccessError
+from .scan import ScannerError, scan_tree
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="notes-audit-export", description=__doc__)
+    ap.add_argument("--config", type=Path, help="policy file (default ~/.notes-audit-export/notes-export.toml)")
+    ap.add_argument("--quarantine", type=Path, help="override paths.quarantine")
+    ap.add_argument("--release", type=Path, help="override paths.release")
+    ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("inventory", help="dry run: counts, folders, sizes, ids; no bodies")
+    r = sub.add_parser("run", help="stage, audit, and (unless audit-only) release")
+    r.add_argument("--mode", choices=["audit-only", "export-clean", "export-raw"], default="export-clean")
+    r.add_argument("--resolve-high", choices=["redact", "exclude"],
+                   help="bulk decision for every undecided HIGH finding (logged)")
+    r.add_argument("--confirm-raw", default="", help=f'required for export-raw: "{pipeline.RAW_CONFIRM}"')
+    s = sub.add_parser("scan", help="run the full scanner stack over any directory")
+    s.add_argument("dir", type=Path)
+    a = ap.parse_args(argv)
+
+    cfg = config.load(a.config)
+    if a.quarantine:
+        cfg["paths"]["quarantine"] = a.quarantine.expanduser()
+    if a.release:
+        cfg["paths"]["release"] = a.release.expanduser()
+
+    try:
+        if a.cmd == "scan":
+            fs = scan_tree(a.dir, cfg)
+            for f in fs:
+                print(f"{f.severity:6} {f.kind:22} {f.detector:40} {f.file}:{f.line} {f.masked}")
+            print(f"{len(fs)} finding(s)", file=sys.stderr)
+            return 1 if fs else 0
+        mode = "inventory" if a.cmd == "inventory" else a.mode
+        res = pipeline.run(cfg, mode, resolve_high=getattr(a, "resolve_high", None),
+                           raw_confirm=getattr(a, "confirm_raw", ""))
+    except ScannerError as e:
+        print(f"ABORT (scanner): {e}", file=sys.stderr)
+        return 3
+    except StoreAccessError as e:
+        print(f"ABORT (notes store): {e}", file=sys.stderr)
+        return 4
+
+    out = {"run_id": res.run_id, "mode": res.mode, "status": res.status, "counts": res.counts,
+           "quarantine_dir": str(res.quarantine_dir), "release_dir": str(res.release_dir) if res.release_dir else None,
+           "message": res.message}
+    if a.json:
+        print(json.dumps(out))
+    else:
+        for k, v in out.items():
+            print(f"{k:15} {v}")
+        if res.status == "inventory":
+            print(f"{'manifest':15} {res.quarantine_dir / 'manifest.json'}")
+    return {"inventory": 0, "audited": 0, "released": 0, "blocked": 2}.get(res.status, 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

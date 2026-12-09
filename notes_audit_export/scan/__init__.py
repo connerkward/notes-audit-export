@@ -1,0 +1,187 @@
+"""The deterministic scan layer: structural rules + gitleaks + detect-secrets.
+
+All three run offline. Scanner versions are pinned in config; a missing or
+drifted scanner aborts the run (fail closed) rather than silently skipping a
+layer. detect-secrets always runs with --no-verify: its default verification
+sends candidate secrets to provider APIs, which would itself be a disclosure.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import structural
+from .structural import HIGH, MEDIUM, REDACTION_RE
+
+# Frontmatter lines whose values are tool-generated (ids, hashes, dates) and
+# carry no note content. They are excluded from every detector.
+FRONTMATTER_SAFE_RE = r"^(?:note_id|source_sha256|created|modified): "
+_FM_SAFE = re.compile(FRONTMATTER_SAFE_RE)
+
+GITLEAKS_KIND = "api_key"
+_BIN_DIRS = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path.home() / ".local/bin"]
+
+
+class ScannerError(RuntimeError):
+    pass
+
+
+@dataclass
+class Finding:
+    file: str           # path relative to the scanned root
+    start: int          # character offsets into the file text
+    end: int
+    line: int
+    kind: str
+    severity: str
+    detector: str
+    value_hash: str     # sha256(value)[:12] — the allowlist key
+    masked: str         # first/last 2 chars + length + hash; never the value
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def value_hash(value: str) -> str:
+    return structural.short_hash(value, 12)
+
+
+def mask(value: str) -> str:
+    v = value.strip()
+    h = value_hash(value)
+    if len(v) <= 8:
+        return f"… (len {len(v)}, #{h})"
+    return f"{v[:2]}…{v[-2:]} (len {len(v)}, #{h})"
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def _safe_line(text: str, offset: int) -> bool:
+    ls = text.rfind("\n", 0, offset) + 1
+    le = text.find("\n", offset)
+    return bool(_FM_SAFE.match(text[ls: le if le != -1 else len(text)]))
+
+
+def _mk(rel: str, text: str, s: int, e: int, kind: str, sev: str, det: str) -> Finding:
+    val = text[s:e]
+    return Finding(rel, s, e, _line_of(text, s), kind, sev, det, value_hash(val), mask(val))
+
+
+def check_versions(cfg: dict) -> dict:
+    want = cfg["scanners"]
+    got = {}
+    for tool, args in (("gitleaks", ["version"]), ("detect-secrets", ["--version"])):
+        # launchd jobs (the bridge) run with a minimal PATH; look in the usual install dirs too
+        exe = shutil.which(tool) or next((str(d / tool) for d in _BIN_DIRS if (d / tool).exists()), "")
+        if not exe:
+            raise ScannerError(f"{tool} not installed (required, pinned {want[tool]}); see README")
+        v = subprocess.run([exe, *args], capture_output=True, text=True).stdout.strip()
+        if v != want[tool]:
+            raise ScannerError(f"{tool} version {v!r} != pinned {want[tool]!r}; update the pin deliberately")
+        got[tool] = exe
+    return got
+
+
+def _gitleaks(root: Path, exe: str) -> list[dict]:
+    with tempfile.TemporaryDirectory(dir=root.parent) as td:
+        conf = Path(td, "gitleaks.toml")
+        conf.write_text(
+            "[extend]\nuseDefault = true\n\n"
+            "[[allowlists]]\ndescription = \"tool-generated frontmatter\"\nregexTarget = \"line\"\n"
+            f"regexes = ['''{FRONTMATTER_SAFE_RE}''']\n\n"
+            "[[allowlists]]\ndescription = \"redaction tokens\"\nregexTarget = \"secret\"\n"
+            "regexes = ['''^\\[?REDACTED:[a-z_]+:#[a-z2-7]{8}\\]?$''']\n")
+        report = Path(td, "report.json")  # holds raw secrets; lives only inside quarantine, deleted on exit
+        res = subprocess.run([exe, "dir", str(root), "--no-banner", "--config", str(conf), "--report-format",
+                              "json", "--report-path", str(report), "--exit-code", "0", "--log-level", "error"],
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            raise ScannerError(f"gitleaks failed: {res.stderr.strip()[:500]}")
+        return json.loads(report.read_text() or "[]")
+
+
+def _detect_secrets(root: Path, exe: str) -> dict:
+    res = subprocess.run([exe, "scan", "--all-files", "--no-verify", "--exclude-lines", FRONTMATTER_SAFE_RE, "."],
+                         capture_output=True, text=True, cwd=root)
+    if res.returncode != 0:
+        raise ScannerError(f"detect-secrets failed: {res.stderr.strip()[:500]}")
+    return json.loads(res.stdout).get("results", {})
+
+
+_DS_TOKEN = re.compile(r"""[^\s"'`,;:=<>()\[\]{}]+""")
+
+
+def _locate_sha1(line: str, sha1: str) -> tuple[int, int] | None:
+    cands = [m for m in _DS_TOKEN.finditer(line)]
+    cands += list(re.finditer(r"""(?<=["'])[^"'\n]+(?=["'])""", line))
+    for m in cands:
+        if hashlib.sha1(m.group().encode()).hexdigest() == sha1:
+            return m.start(), m.end()
+    # substrings of tokens (e.g. a key embedded in a longer token)
+    for m in _DS_TOKEN.finditer(line):
+        tok = m.group()
+        for i in range(len(tok)):
+            for j in range(len(tok), i, -1):
+                if j - i < 8:
+                    break
+                if hashlib.sha1(tok[i:j].encode()).hexdigest() == sha1:
+                    return m.start() + i, m.start() + j
+    return None
+
+
+def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
+    """Scan every text file under root with all enabled layers."""
+    root = root.resolve()
+    texts: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and p.suffix in (".md", ".json", ".txt", ".log", ".toml"):
+            texts[str(p.relative_to(root))] = p.read_text(errors="replace")
+
+    findings: list[Finding] = []
+    cats = cfg["categories"]
+    for rel, text in texts.items():
+        for s, e, kind, sev, rule in structural.scan_text(text, cats):
+            findings.append(_mk(rel, text, s, e, kind, sev, f"structural:{rule}"))
+
+    if external:
+        exes = check_versions(cfg)
+        for leak in _gitleaks(root, exes["gitleaks"]):
+            rel = os.path.relpath(leak["File"], root)
+            text = texts.get(rel)
+            secret = leak.get("Secret") or ""
+            if text is None or not secret:
+                continue
+            ls = sum(len(l) for l in text.splitlines(keepends=True)[: leak["StartLine"] - 1])
+            s = text.find(secret, ls)
+            if s == -1:
+                s = text.find(secret)
+            if s == -1:
+                continue
+            findings.append(_mk(rel, text, s, s + len(secret), GITLEAKS_KIND, HIGH, f"gitleaks:{leak['RuleID']}"))
+
+        for rel, hits in _detect_secrets(root, exes["detect-secrets"]).items():
+            text = texts.get(rel)
+            if text is None:
+                continue
+            lines = text.splitlines(keepends=True)
+            for h in hits:
+                n = h["line_number"]
+                ls = sum(len(l) for l in lines[: n - 1])
+                line = lines[n - 1] if n - 1 < len(lines) else ""
+                span = _locate_sha1(line, h["hashed_secret"])
+                s, e = (ls + span[0], ls + span[1]) if span else (ls, ls + len(line.rstrip("\n")))
+                if REDACTION_RE.fullmatch(text[s:e].strip()):
+                    continue
+                sev = HIGH if h["type"] not in ("Base64 High Entropy String", "Hex High Entropy String") else MEDIUM
+                findings.append(_mk(rel, text, s, e, "secret", sev, f"detect-secrets:{h['type']}"))
+
+    return [f for f in findings if not _safe_line(texts[f.file], f.start)]

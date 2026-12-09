@@ -1,0 +1,19 @@
+[project]
+name = "notes-audit-export"
+version = "0.1.0"
+description = "Audit and export Apple Notes to Markdown with a fail-closed, offline secrets gate"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+notes-audit-export = "notes_audit_export.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["notes_audit_export*"]
+
+[tool.setuptools.package-data]
+notes_audit_export = ["notes-export.toml", "scan/bip39_english.txt"]

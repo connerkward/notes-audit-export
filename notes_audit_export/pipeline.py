@@ -1,0 +1,291 @@
+"""Steps 0-7 of the spec, all on this Mac.
+
+    inventory -> stage (quarantine) -> scan -> gate -> redact -> re-scan -> release
+
+Nothing is written outside the quarantine directory until the re-scan of the
+finished output (notes + report + manifest + run log) comes back clean.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import inventory, notestore, report
+from .scan import Finding, scan_tree
+from .scan.structural import HIGH, short_hash
+
+RAW_CONFIRM = "I understand this exports secrets"
+_FM_END = re.compile(r"\A---\n.*?\n---\n", re.S)
+
+
+@dataclass
+class RunResult:
+    run_id: str
+    mode: str
+    status: str                      # inventory | audited | released | blocked | failed
+    quarantine_dir: Path
+    release_dir: Path | None = None
+    counts: dict = field(default_factory=dict)
+    message: str = ""
+
+
+def new_run_id() -> str:
+    # not a bare 14-digit run: that shape can pass the card checksum in our own report
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%SZ")
+
+
+def _private_dir(p: Path) -> Path:
+    p.mkdir(parents=True, exist_ok=True)
+    os.chmod(p, 0o700)
+    return p
+
+
+def finding_id(note_id: str, value_hash: str) -> str:
+    return short_hash(f"{note_id}|{value_hash}", 10)
+
+
+def _slug(s: str, n: int = 50) -> str:
+    s = re.sub(r"[^\w\- ]+", "", s, flags=re.U).strip().replace(" ", "-")
+    return (s[:n].strip("-") or "untitled")
+
+
+def _frontmatter(n: notestore.StoreNote, body: str) -> str:
+    fm = {
+        "title": json.dumps(n.title, ensure_ascii=False),
+        "folder": json.dumps(n.folder_path, ensure_ascii=False),
+        "account": json.dumps(n.account, ensure_ascii=False),
+        "created": n.created or "null",
+        "modified": n.modified or "null",
+        "note_id": n.note_id,
+        "source_sha256": hashlib.sha256(body.encode()).hexdigest(),
+    }
+    return "---\n" + "".join(f"{k}: {v}\n" for k, v in fm.items()) + "---\n"
+
+
+def _log(cfg: dict, line: str) -> str:
+    entry = f"{datetime.now().isoformat(timespec='seconds')} {line}"
+    log = cfg["paths"]["log"]
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as f:
+        f.write(entry + "\n")
+    return entry
+
+
+# ------------------------------------------------------------------ steps 0-1
+
+
+def collect(cfg: dict, qdir: Path, with_bodies: bool, notes=None, flags=None):
+    """Inventory. `notes`/`flags` may be injected (tests); otherwise read live."""
+    if notes is None:
+        db = notestore.snapshot(_private_dir(qdir / "store"))
+        notes = notestore.read_notes(db, with_bodies=with_bodies)
+    if flags is None:
+        flags = inventory.scripting_flags()
+    decisions = inventory.decide(notes, flags, cfg)
+    man = inventory.manifest(decisions)
+    (qdir / "manifest.json").write_text(json.dumps(man, indent=1))
+    return [d.note for d in decisions if d.eligible], man
+
+
+def stage(notes, qdir: Path) -> dict[str, notestore.StoreNote]:
+    staged = _private_dir(qdir / "staged")
+    index = {}
+    for n in notes:
+        body = n.markdown or ""
+        rel = f"p{n.pk}.md"
+        (staged / rel).write_text(_frontmatter(n, body) + body)
+        index[rel] = n
+    return index
+
+
+# ------------------------------------------------------------------ steps 4-5
+
+
+def gate(findings: list[Finding], index: dict, cfg: dict, resolve_high: str | None):
+    """Return (per-note plan, annotated findings).
+
+    plan[rel] = {"action": release|held|excluded, "redact": [Finding...]}.
+    """
+    pol = cfg["policy"]
+    allow = set(pol.get("allowlist", []))
+    decisions = cfg.get("decisions", {})
+    plan = {rel: {"action": "release", "redact": [], "why": []} for rel in index}
+    annotated = []
+    for f in findings:
+        note = index[f.file]
+        fid = finding_id(note.note_id, f.value_hash)
+        dec = decisions.get(fid)
+        if f.value_hash in allow or dec == "allowlist":
+            annotated.append((fid, f, "allowlisted"))
+            continue
+        p = plan[f.file]
+        note_dec = decisions.get(note.note_id)
+        if note_dec == "exclude" or dec == "exclude":
+            p["action"] = "excluded"
+            annotated.append((fid, f, "exclude note"))
+        elif f.severity == HIGH and dec != "redact" and resolve_high != "redact":
+            if resolve_high == "exclude":
+                p["action"] = "excluded"
+                annotated.append((fid, f, "exclude note (--resolve-high)"))
+            else:
+                if p["action"] == "release":
+                    p["action"] = "held"
+                p["redact"].append(f)
+                annotated.append((fid, f, "HELD — needs decision"))
+        elif f.severity != HIGH and pol["medium"] == "quarantine" and dec != "redact":
+            if p["action"] == "release":
+                p["action"] = "held"
+            p["redact"].append(f)
+            annotated.append((fid, f, "HELD — policy medium=quarantine"))
+        else:
+            p["redact"].append(f)
+            annotated.append((fid, f, "redact"))
+    for rel, note in index.items():
+        if decisions.get(note.note_id) == "exclude":
+            plan[rel]["action"] = "excluded"
+    return plan, annotated
+
+
+def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
+    fm = _FM_END.match(text)
+    body_start = fm.end() if fm else 0
+    rank = {HIGH: 0}
+    spans = sorted(spans, key=lambda f: (f.start, rank.get(f.severity, 1)))
+    merged: list[list] = []
+    for f in spans:
+        s = f.start if f.start >= body_start or f.end <= body_start else body_start  # whole-note spans keep frontmatter
+        if merged and s < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], f.end)
+            if rank.get(f.severity, 1) < rank.get(merged[-1][2].severity, 1):
+                merged[-1][2] = f
+        else:
+            merged.append([s, f.end, f])
+    out, pos, rmap = [], 0, []
+    for s, e, f in merged:
+        h = short_hash(text[s:e], 8)
+        out.append(text[pos:s])
+        out.append(f"[REDACTED:{f.kind}:#{h}]")
+        rmap.append({"type": f.kind, "hash": h, "line": f.line, "detector": f.detector})
+        pos = e
+    out.append(text[pos:])
+    return "".join(out), rmap
+
+
+# ------------------------------------------------------------------ run
+
+
+def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str = "",
+        notes=None, flags=None, run_id: str | None = None, external: bool = True) -> RunResult:
+    run_id = run_id or new_run_id()
+    qdir = _private_dir(cfg["paths"]["quarantine"] / run_id)
+    res = RunResult(run_id, mode, "failed", qdir)
+    _log(cfg, f"run={run_id} mode={mode} start")
+    try:
+        if mode == "inventory":
+            _, man = collect(cfg, qdir, with_bodies=False, notes=notes, flags=flags)
+            res.status, res.counts = "inventory", {k: man[k] for k in ("total_in_store", "eligible", "excluded")}
+            return res
+        if mode == "export-raw" and raw_confirm != RAW_CONFIRM:
+            raise SystemExit(f'export-raw needs --confirm-raw "{RAW_CONFIRM}"')
+
+        eligible, man = collect(cfg, qdir, with_bodies=True, notes=notes, flags=flags)
+        index = stage(eligible, qdir)
+
+        if mode == "export-raw":
+            _log(cfg, f"run={run_id} OVERRIDE export-raw confirmed; releasing {len(index)} notes UNSCANNED")
+            cand, _ = _build(cfg, qdir, index, {rel: {"action": "release", "redact": []} for rel in index}, [],
+                             man, [], run_id, mode)
+            return _release(cfg, res, cand, len(index))
+
+        findings = scan_tree(qdir / "staged", cfg, external=external)
+        plan, annotated = gate(findings, index, cfg, resolve_high)
+        counts = {a: sum(1 for p in plan.values() if p["action"] == a) for a in ("release", "held", "excluded")}
+        res.counts = {"eligible": len(index), "findings": len(findings), **counts}
+
+        if mode == "audit-only":
+            (qdir / "report.md").write_text(report.render(run_id, mode, man, index, plan, annotated, res.counts))
+            (qdir / "findings.json").write_text(report.findings_json(index, annotated))
+            res.status = "audited"
+            res.message = f"report: {qdir / 'report.md'}"
+            return res
+
+        cand, released = _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode)
+        residual = _residual(scan_tree(cand, cfg, external=external), released, cfg)
+        if residual:
+            (qdir / "residual.json").write_text(json.dumps([f.to_dict() for f in residual], indent=1))
+            res.status = "blocked"
+            res.message = f"re-scan of the finished output found {len(residual)} issue(s); nothing released. See {qdir / 'residual.json'}"
+            return res
+        return _release(cfg, res, cand, counts["release"])
+    finally:
+        # the snapshot holds every note (locked ones included, encrypted); never keep it past the run
+        shutil.rmtree(qdir / "store", ignore_errors=True)
+        _log(cfg, f"run={run_id} mode={mode} status={res.status} counts={json.dumps(res.counts)}")
+
+
+def _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode):
+    cand = qdir / "candidate"
+    if cand.exists():
+        shutil.rmtree(cand)
+    notes_dir = _private_dir(cand / "notes")
+    rmaps = {}
+    title_hit = {f.file for f in findings if f.line == 2}  # line 2 = frontmatter title
+    folder_hit = {f.file for f in findings if f.line == 3}
+    released = {}
+    for rel, n in index.items():
+        p = plan[rel]
+        if p["action"] != "release":
+            continue
+        text = (qdir / "staged" / rel).read_text()
+        text, rmap = redact(text, p["redact"])
+        if rmap:
+            rmaps[n.note_id] = rmap
+        folder = "_redacted-folder" if rel in folder_hit else "/".join(_slug(x, 60) for x in n.folder_path.split("/"))
+        name = f"p{n.pk}" + ("" if rel in title_hit else f"-{_slug(n.title)}") + ".md"
+        out = notes_dir / folder / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        released[n.note_id] = str(out.relative_to(cand))
+    # local-only audit trail: hash -> type -> location, never values
+    (qdir / "redaction-map.json").write_text(json.dumps(rmaps, indent=1))
+    counts = {a: sum(1 for p in plan.values() if p["action"] == a) for a in ("release", "held", "excluded")}
+    (cand / "report.md").write_text(report.render(run_id, mode, man, index, plan, annotated, counts))
+    (cand / "findings.json").write_text(report.findings_json(index, annotated))
+    public_man = {k: v for k, v in man.items() if k not in ("excluded_note_ids",)}
+    public_man["released_note_ids"] = sorted(released)
+    (cand / "manifest.json").write_text(json.dumps(public_man, indent=1))
+    # the run log travels with the output so it is part of the self-scan
+    log = cfg["paths"]["log"]
+    lines = [l for l in log.read_text().splitlines() if f"run={run_id}" in l] if log.exists() else []
+    (cand / "run.log").write_text("\n".join(lines) + "\n")
+    return cand, released
+
+
+def _residual(findings: list[Finding], released: dict, cfg: dict) -> list[Finding]:
+    """Findings in the finished output that no decision accounts for."""
+    allow = set(cfg["policy"].get("allowlist", []))
+    decisions = cfg.get("decisions", {})
+    by_path = {v: k for k, v in released.items()}
+    out = []
+    for f in findings:
+        note_id = by_path.get(f.file)
+        if f.value_hash in allow or (note_id and decisions.get(finding_id(note_id, f.value_hash)) == "allowlist"):
+            continue
+        out.append(f)
+    return out
+
+
+def _release(cfg, res: RunResult, cand: Path, n: int) -> RunResult:
+    dest = cfg["paths"]["release"] / res.run_id
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(cand), dest)
+    res.status, res.release_dir = "released", dest
+    res.counts.setdefault("release", n)
+    res.message = f"released {n} notes to {dest}"
+    return res

@@ -1,0 +1,104 @@
+# notes-audit-export
+
+Exports Apple Notes to a Markdown corpus with a **fail-closed, offline secrets gate**.
+Passwords, keys, tokens, seed phrases, TOTP seeds, password-manager exports, card and bank
+numbers, PINs and similar are caught and redacted (or the note is held) **before anything
+leaves the Mac**. Journals, health, finance, rewards numbers, travel and correspondence pass
+through untouched.
+
+It works on its own at the terminal, and it is the engine behind the
+[Rich Notes Bridge](https://github.com/connerkward/muse-apple-notes-rich-bridge)
+`export_all` op. The bridge only triggers this CLI, so the two never drift apart.
+
+Spec: `central/wikis/projects/notes-mass-export-audit.md` (P0 + P1 built here).
+
+## Install
+
+```bash
+brew install gitleaks                    # pinned 8.30.1
+uv tool install detect-secrets==1.5.0    # pinned 1.5.0
+uv tool install -e ~/dev/notes-audit-export
+```
+
+Python 3.11+, stdlib only. Scanner versions are pinned in the config. A missing or different
+version aborts the run instead of quietly skipping a layer.
+
+## Use
+
+```bash
+notes-audit-export inventory                    # dry run: counts, folders, sizes, ids. No bodies.
+notes-audit-export run --mode audit-only        # full scan, masked report, nothing released
+notes-audit-export run                          # export-clean: redact, self-scan, release
+notes-audit-export scan <dir>                   # run the scanner stack over any directory
+```
+
+A full run over ~2,900 notes takes about 25 s. Output goes to `~/NotesExport/<run-id>/`:
+`notes/<folder>/p<id>-<title>.md` (YAML front matter: title, folder, account, dates, note id,
+source sha256), plus `report.md`, `findings.json`, `manifest.json` and `run.log`.
+
+### The human gate
+
+- **HIGH** findings (credential-shaped) **hold the note** in quarantine; it is not released.
+- **MEDIUM** findings (prose passwords, PINs/codes, signed URLs, high-entropy strings,
+  security answers) are **redacted** in place as `[REDACTED:<type>:#<hash>]`, and the note is released.
+- The report lists every finding by note, with type, detector, line and a mask (first/last 2
+  characters, length, hash). It never shows the value. To act on one, add a line to
+  `~/.notes-audit-export/notes-export.toml`:
+
+  ```toml
+  [decisions]
+  "k3v9q2x7ma" = "redact"       # release the note with this span redacted
+  "x-coredata://…/ICNote/p123" = "exclude"   # drop a whole note
+  ```
+
+  or `"allowlist"`, or add the value hash to `[policy] allowlist`.
+- `--resolve-high redact|exclude` applies one decision to every undecided HIGH finding. The
+  run log records it.
+- `export-raw` skips scanning. It only runs with
+  `--confirm-raw "I understand this exports secrets"`, the run log records the override, and the
+  bridge cannot trigger it.
+
+## Pipeline
+
+| Step | What | Where |
+|---|---|---|
+| 0 Inventory | Two independent sources must **both** clear a note: Notes scripting (locked, shared, Recently Deleted) and `NoteStore.sqlite` (password-protected, crypto tag, trash folder, deletion mark, share data on the note or any parent folder). Disagreement means exclusion. | `inventory.py` |
+| 1 Stage | Read-only snapshot of `NoteStore.sqlite` → protobuf decode → Markdown (headings, lists, checklists, tables, links, code). Locked notes are never decoded. The snapshot is deleted when the run ends. | `notestore.py` |
+| 2 Scan | Custom structural rules (`scan/structural.py`) + gitleaks (default rules) + detect-secrets (`--no-verify`, since its verification step would send candidates to provider APIs). | `scan/` |
+| 4 Gate | HIGH → held, MEDIUM → redact (configurable), per-finding decisions, allowlist. | `pipeline.gate` |
+| 5 Redact | In-place spans. The local `redaction-map.json` (hash, type, location; never values) stays in quarantine. | `pipeline.redact` |
+| 6 Verify | The whole finished output (notes, report, findings, manifest, run log) is re-scanned with every layer. Any hit means **nothing is released**. | `pipeline.run` |
+
+There are no network calls anywhere in the pipeline. Quarantine directories are `0700`.
+
+### Why bodies come from SQLite, not AppleScript
+
+Reading bodies through Notes scripting costs about 0.75 s per note (about 38 min for 3,000 notes)
+and pins Notes.app at 100% CPU. A bulk read times out. The read-only database snapshot decodes
+everything in about 1.5 s. Scripting is still used for the exclusion flags, because it is fast
+in bulk and is an independent second opinion.
+
+**Permission:** the process that launches the tool needs Full Disk Access to read
+`~/Library/Group Containers/group.com.apple.notes`. Terminal normally has it. A launchd job's
+Python normally does not, and the tool then aborts with exit 4 and a clear message.
+
+## Tests
+
+```bash
+python3 -m unittest tests.test_acceptance -v           # canary, benign, locked, self-scan
+NOTES_LIVE=1 python3 -m unittest tests.test_acceptance.Live   # real store: locked notes excluded
+```
+
+Canary secrets are generated fresh on each run and never committed.
+
+## Not built yet (spec P2/P3)
+
+- Local-model adjudication of flagged snippets and the semantic sweep (LM Studio/Ollama).
+- OCR/QR of image and PDF attachments. Attachments currently export as `[attachment: name]`.
+- Encrypted-archive output option.
+
+## Credits
+
+The protobuf parser and schemas are vendored from
+[dunhamsteve/notesutils](https://github.com/dunhamsteve/notesutils) (public domain).
+The BIP39 English wordlist is from [bitcoin/bips](https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt).
