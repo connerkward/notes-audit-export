@@ -10,7 +10,8 @@ It works on its own at the terminal, and it is the engine behind the
 [Rich Notes Bridge](https://github.com/connerkward/muse-apple-notes-rich-bridge)
 `export_all` op. The bridge only triggers this CLI, so the two never drift apart.
 
-Spec: `central/wikis/projects/notes-mass-export-audit.md` (P0 + P1 built here).
+Spec: `central/wikis/projects/notes-mass-export-audit.md`. P0 to P2 are built here; P1 still lacks some of
+the spec's nine-pass detectors (shell-stdin secrets, JDBC/DSN strings, extra provider prefixes). P3 is not started.
 
 ## Install
 
