@@ -22,6 +22,9 @@ from .scan import Finding, scan_tree
 from .scan.structural import HIGH, short_hash
 
 RAW_CONFIRM = "I understand this exports secrets"
+# Conner 2026-12-09 (Q10 A): text-only v1 is fine as long as whoever consumes the export knows it.
+ATTACHMENT_NOTICE = ("Attachments (images, PDFs, scans, drawings, files) are NOT exported and NOT scanned: each appears "
+                     "only as an [attachment: name] placeholder. Text inside images (OCR) and QR codes is not covered.")
 _FM_END = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
@@ -275,6 +278,7 @@ def _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode):
     (cand / "findings.json").write_text(report.findings_json(index, annotated))
     public_man = {k: v for k, v in man.items() if k not in ("excluded_note_ids",)}
     public_man["released_note_ids"] = sorted(released)
+    public_man["notice"] = ATTACHMENT_NOTICE
     (cand / "manifest.json").write_text(json.dumps(public_man, indent=1))
     # the run log travels with the output so it is part of the self-scan
     log = cfg["paths"]["log"]

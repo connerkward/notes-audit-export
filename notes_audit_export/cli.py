@@ -24,7 +24,8 @@ def main(argv=None) -> int:
     r.add_argument("--resolve-high", choices=["redact", "exclude"],
                    help="bulk decision for every undecided HIGH finding (logged)")
     r.add_argument("--confirm-raw", default="", help=f'required for export-raw: "{pipeline.RAW_CONFIRM}"')
-    r.add_argument("--no-model", action="store_true", help="skip the local-model layer (logged)")
+    r.add_argument("--fast", "--no-model", dest="no_model", action="store_true",
+                   help="skip the local-model layer: ~25 s instead of ~30 min (logged; use for quick checks)")
     s = sub.add_parser("scan", help="run the full scanner stack over any directory")
     s.add_argument("dir", type=Path)
     a = ap.parse_args(argv)
@@ -55,7 +56,7 @@ def main(argv=None) -> int:
 
     out = {"run_id": res.run_id, "mode": res.mode, "status": res.status, "counts": res.counts,
            "quarantine_dir": str(res.quarantine_dir), "release_dir": str(res.release_dir) if res.release_dir else None,
-           "message": res.message}
+           "message": res.message, "notice": pipeline.ATTACHMENT_NOTICE}
     if a.json:
         print(json.dumps(out))
     else:

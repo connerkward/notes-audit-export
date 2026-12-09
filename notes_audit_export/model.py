@@ -5,9 +5,9 @@
     MEDIUM: redacted unless the adjudicator dismisses them.
   * An adjudicator LLM (LM Studio, OpenAI-compatible, loopback only) rules on
     MEDIUM findings from heuristic detectors. It sees ±2 lines of context with the
-    candidate replaced by its character shape (Aaaa-99), never the value. It can
-    only DISMISS a heuristic/GLiNER MEDIUM; HIGH findings and scanner-pack
-    findings are never sent to it.
+    candidate shown (default; `judge_masked = true` shows only its character shape,
+    Aaaa-99). It can only DISMISS a heuristic/GLiNER MEDIUM; HIGH findings and
+    scanner-pack findings are never sent to it. Loopback only.
   * A cue-gated semantic sweep sends only chunks containing credential cue
     words (wifi, code, backup, maiden name, login, ...) to the LLM to catch what
     neither patterns nor GLiNER see. Values it names are located verbatim in the
@@ -281,7 +281,7 @@ def run_layer(texts: dict[str, str], findings: list[Finding], cfg: dict, log=pri
             kept.append(f)
             continue
         stats["judged"] += 1
-        verdict = llm.judge(_excerpt(texts[f.file], f, by_file[f.file], reveal=not m.get("judge_masked", True)), f.kind)
+        verdict = llm.judge(_excerpt(texts[f.file], f, by_file[f.file], reveal=not m.get("judge_masked", False)), f.kind)
         (dismissed if verdict == "not_secret" else kept).append(f)
     stats["dismissed"] = len(dismissed)
     stats["llm_calls"] = llm.calls

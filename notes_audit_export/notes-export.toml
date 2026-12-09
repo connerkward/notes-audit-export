@@ -41,7 +41,8 @@ gliner_threshold = 0.5
 adjudicator = "qwen3-4b-instruct-2507-mlx"   # LM Studio model id; "" = GLiNER only
 endpoint = "http://127.0.0.1:1234/v1"        # must be loopback
 sweep = true                 # LLM sweep over chunks that contain credential cue words
-judge_masked = true          # adjudicator sees the candidate's shape only (spec); false = sees the value (local only)
+judge_masked = false         # false: adjudicator sees the value (stays on this Mac; Conner 2026-12-09, Q2 B: 15->5 FPs/90)
+                             # true: it sees only the character shape (Aaaa-99)
 
 [policy]
 # HIGH findings hold their note in quarantine until you decide (below).

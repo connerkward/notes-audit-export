@@ -61,7 +61,8 @@ class ModelLayer(unittest.TestCase):
         self.assertIn(pack, kept)
         self.assertEqual(dismissed, [med])
 
-    def test_judge_sees_shape_not_value(self):
+    def test_judge_sees_shape_not_value_when_masked(self):
+        self.cfg["model"]["judge_masked"] = True
         fake = FakeLLM("secret")
         self._use(fake)
         text = "x\n\nmy pin is Tulip-Harbor-93\n"
