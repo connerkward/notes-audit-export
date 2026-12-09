@@ -160,6 +160,20 @@ def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
     fm = _FM_END.match(text)
     body_start = fm.end() if fm else 0
     rank = {HIGH: 0}
+    # A redacted value is redacted everywhere it occurs in the note, not only where a detector
+    # pointed (e.g. a Markdown link repeats the same URL as text and as target).
+    extra = []
+    for f in spans:
+        val = text[f.start:f.end]
+        if len(val.strip()) < 3 or (f.start == 0 and f.end == len(text)):
+            continue
+        # whole-token matches only, so a short value is not cut out of a longer number or word;
+        # this also covers the front-matter title, which repeats the note's first line
+        for m in re.finditer(r"(?<![\w])" + re.escape(val) + r"(?![\w])", text):
+            if m.start() != f.start:
+                extra.append(Finding(f.file, m.start(), m.end(), text.count("\n", 0, m.start()) + 1, f.kind,
+                                     f.severity, f.detector + "+repeat", f.value_hash, f.masked))
+    spans = list(spans) + extra
     spans = sorted(spans, key=lambda f: (f.start, rank.get(f.severity, 1)))
     merged: list[list] = []
     for f in spans:
@@ -174,7 +188,7 @@ def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
     for s, e, f in merged:
         h = short_hash(text[s:e], 8)
         out.append(text[pos:s])
-        out.append(f"[REDACTED:{f.kind}:#{h}]")
+        out.append(f"[REDACTED:#{h}]")  # no type word: "password:" inside a token trips keyword scanners
         rmap.append({"type": f.kind, "hash": h, "line": f.line, "detector": f.detector})
         pos = e
     out.append(text[pos:])
@@ -186,7 +200,7 @@ def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
 
 def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str = "",
         notes=None, flags=None, run_id: str | None = None, external: bool = True,
-        model_layer: bool | None = None) -> RunResult:
+        model_layer: bool | None = None, reuse_model: str | None = None) -> RunResult:
     run_id = run_id or new_run_id()
     qdir = _private_dir(cfg["paths"]["quarantine"] / run_id)
     res = RunResult(run_id, mode, "failed", qdir)
@@ -218,6 +232,10 @@ def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str 
                                                           log=lambda m: print(_log(cfg, f"run={run_id} {m}"),
                                                                               file=sys.stderr, flush=True))
             res.counts["model"] = mstats
+        elif reuse_model:
+            findings, dismissed, n_new = _reuse_model(cfg, reuse_model, qdir, index, findings)
+            res.counts["model"] = {"reused_from": reuse_model, "added": n_new, "dismissed": len(dismissed)}
+            _log(cfg, f"run={run_id} model layer REUSED from {reuse_model}: +{n_new} spans, {len(dismissed)} dismissals")
         else:
             _log(cfg, f"run={run_id} model layer SKIPPED")
         plan, annotated = gate(findings, index, cfg, resolve_high)
@@ -246,6 +264,71 @@ def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str 
         # the snapshot holds every note (locked ones included, encrypted); never keep it past the run
         shutil.rmtree(qdir / "store", ignore_errors=True)
         _log(cfg, f"run={run_id} mode={mode} status={res.status} counts={json.dumps(res.counts)}")
+
+
+def _reuse_model(cfg, prev_run: str, qdir: Path, index: dict, findings: list[Finding]):
+    """Carry a previous run's model-layer results into this run without recomputing them:
+    its GLiNER / sweep findings are re-added and its adjudicator dismissals re-applied, but
+    only for notes whose body is identical to that run's (an edited note gets only this
+    run's deterministic findings). Frontmatter may differ (e.g. a renamed folder); offsets
+    are shifted by the frontmatter length difference. Findings without stored offsets
+    (older runs) are re-located on their recorded line by their value hash."""
+    from .scan import _mk
+    from .scan.structural import short_hash
+    prev = cfg["paths"]["quarantine"] / prev_run
+    rows = json.loads((prev / "findings.json").read_text())
+
+    def split(t):
+        m = _FM_END.match(t)
+        return (m.end() if m else 0), t[(m.end() if m else 0):]
+
+    same = {}   # rel -> (new text, old text, offset delta)
+    for rel in index:
+        old_p = prev / "staged" / rel
+        if not old_p.exists():
+            continue
+        old_t, new_t = old_p.read_text(), (qdir / "staged" / rel).read_text()
+        (ob, obody), (nb, nbody) = split(old_t), split(new_t)
+        if obody == nbody:
+            same[rel] = (new_t, old_t, nb - ob)
+
+    def locate(old_t, line, vhash):
+        lines = old_t.splitlines(keepends=True)
+        if not 0 < line <= len(lines):
+            return None
+        base = sum(len(l) for l in lines[: line - 1])
+        L = lines[line - 1]
+        for i in range(len(L)):
+            for j in range(len(L), i, -1):
+                if short_hash(L[i:j], 12) == vhash:
+                    return base + i, base + j
+        # the value may span a line break: search the whole note, nearest the recorded line first
+        for i in sorted(range(len(old_t)), key=lambda k: abs(k - base)):
+            for j in range(i + 1, min(len(old_t), i + 300) + 1):
+                if short_hash(old_t[i:j], 12) == vhash:
+                    return i, j
+        return None
+
+    have = {(f.file, f.start, f.end) for f in findings}
+    added, dismissed_keys = 0, set()
+    for r in rows:
+        rel = r["file"]
+        if rel not in same:
+            continue
+        new_t, old_t, delta = same[rel]
+        span = (r["start"], r["end"]) if "start" in r else locate(old_t, r["line"], r["value_hash"])
+        if not span:
+            continue
+        s, e = span[0] + delta, span[1] + delta
+        if r["action"].startswith("dismissed"):
+            dismissed_keys.add((rel, s, e))
+        elif r["detector"].startswith(("gliner:", "llm-sweep:")) and (rel, s, e) not in have:
+            findings.append(_mk(rel, new_t, s, e, r["kind"], r["severity"], r["detector"]))
+            have.add((rel, s, e))
+            added += 1
+    dismissed = [f for f in findings if (f.file, f.start, f.end) in dismissed_keys and f.severity != HIGH]
+    kept = [f for f in findings if f not in dismissed]
+    return kept, dismissed, added
 
 
 def _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode):

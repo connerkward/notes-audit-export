@@ -97,5 +97,24 @@ class ModelLayer(unittest.TestCase):
         self.assertNotIn("Bluefin1997", out)
 
 
+    def test_short_value_in_title_redacted_but_not_inside_longer_numbers(self):
+        self._use(FakeLLM("secret", [{"value": "482", "kind": "pin"}]))
+        n = _note(903, "Gate 482", "Gate 482\n\ngate code 482 then # ; order 14823 ok\n")
+        res = pipeline.run(self.cfg, "export-clean", notes=[n], flags=_flags([n]), model_layer=True)
+        self.assertEqual(res.status, "released", res.message)
+        out = "".join(p.read_text() for p in (res.release_dir / "notes").rglob("*.md"))
+        self.assertNotIn("482 ", out.replace("14823", ""))   # gone from title and body
+        self.assertIn("14823", out)                          # longer number untouched
+
+    def test_repeated_value_redacted_everywhere(self):
+        self._use(FakeLLM("secret", [{"value": "Bluefin1997", "kind": "password"}]))
+        body = "Mom\n\nthe wifi at mom's place is Bluefin1997 btw\n[Bluefin1997](https://example.com/?k=Bluefin1997)\n"
+        n = _note(902, "Mom", body)
+        res = pipeline.run(self.cfg, "export-clean", notes=[n], flags=_flags([n]), model_layer=True)
+        self.assertEqual(res.status, "released", res.message)
+        out = "".join(p.read_text() for p in (res.release_dir / "notes").rglob("*.md"))
+        self.assertNotIn("Bluefin1997", out)
+
+
 if __name__ == "__main__":
     unittest.main()

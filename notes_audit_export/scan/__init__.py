@@ -111,7 +111,7 @@ def _betterleaks(root: Path, exe: str) -> list[dict]:
             "[[allowlists]]\ndescription = \"tool-generated frontmatter\"\nregexTarget = \"line\"\n"
             f"regexes = ['''{FRONTMATTER_SAFE_RE}''']\n\n"
             "[[allowlists]]\ndescription = \"redaction tokens\"\nregexTarget = \"secret\"\n"
-            "regexes = ['''^\\[?REDACTED:[a-z_]+:#[a-z2-7]{8}\\]?$''']\n")
+            "regexes = ['''^\\[?REDACTED:(?:[a-z_]+:)?#[a-z2-7]{8}\\]?$''']\n")
         report = Path(td, "report.json")  # holds raw secrets; lives only inside quarantine, deleted on exit
         res = subprocess.run([exe, "dir", str(root), "--no-banner", "--config", str(conf), "--report-format",
                               "json", "--report-path", str(report), "--exit-code", "0", "--log-level", "error"],
@@ -267,8 +267,19 @@ def scan_tree(root: Path, cfg: dict, external: bool = True) -> list[Finding]:
     tokens = {rel: [(m.start(), m.end()) for m in REDACTION_RE.finditer(t)] for rel, t in texts.items()}
     attach = {rel: [(m.start(), m.end()) for m in ATTACHMENT_RE.finditer(t)] for rel, t in texts.items()}
 
-    def ours(f):  # a piece of one of our own [REDACTED:kind:#hash] tokens
-        return any(a <= f.start and f.end <= b for a, b in tokens[f.file])
+    def ours(f):
+        # a piece of one of our own [REDACTED:kind:#hash] tokens, possibly with markup around it
+        # (e.g. **[REDACTED:…]**): nothing alphanumeric remains outside the tokens
+        t = texts[f.file]
+        inside = [(max(a, f.start), min(b, f.end)) for a, b in tokens[f.file] if a < f.end and f.start < b]
+        if not inside:
+            return False
+        rest, pos = [], f.start
+        for a, b in sorted(inside):
+            rest.append(t[pos:a])
+            pos = b
+        rest.append(t[pos:f.end])
+        return not re.search(r"[A-Za-z0-9]", "".join(rest))
 
     def in_attachment_name(f):
         # Attachment file names are full of long numeric/random runs (e.g. 123..._n.jpg) that pass

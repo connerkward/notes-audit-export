@@ -24,6 +24,8 @@ def main(argv=None) -> int:
     r.add_argument("--resolve-high", choices=["redact", "exclude"],
                    help="bulk decision for every undecided HIGH finding (logged)")
     r.add_argument("--confirm-raw", default="", help=f'required for export-raw: "{pipeline.RAW_CONFIRM}"')
+    r.add_argument("--reuse-model", metavar="RUN_ID",
+                   help="skip the model layer but re-apply its results from an earlier run (unchanged notes only)")
     r.add_argument("--fast", "--no-model", dest="no_model", action="store_true",
                    help="skip the local-model layer: ~25 s instead of ~30 min (logged; use for quick checks)")
     v = sub.add_parser("review", help="local page to decide held findings (127.0.0.1 only)")
@@ -62,7 +64,8 @@ def main(argv=None) -> int:
         mode = "inventory" if a.cmd == "inventory" else a.mode
         res = pipeline.run(cfg, mode, resolve_high=getattr(a, "resolve_high", None),
                            raw_confirm=getattr(a, "confirm_raw", ""),
-                           model_layer=False if getattr(a, "no_model", False) else None)
+                           model_layer=False if (getattr(a, "no_model", False) or getattr(a, "reuse_model", None)) else None,
+                           reuse_model=getattr(a, "reuse_model", None))
     except ScannerError as e:
         print(f"ABORT (scanner): {e}", file=sys.stderr)
         return 3

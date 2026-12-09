@@ -260,14 +260,13 @@ def run_layer(texts: dict[str, str], findings: list[Finding], cfg: dict, log=pri
                     val = (item.get("value") or "").strip()
                     if len(val) < 3 or val.lower() in _LABEL_WORDS:
                         continue
-                    i = chunk.find(val)
-                    while i != -1:
-                        s, e = off + i, off + i + len(val)
+                    # whole-token matches only: a short value must not be cut out of a longer number/word
+                    for mm in re.finditer(r"(?<![\w])" + re.escape(val) + r"(?![\w])", chunk):
+                        s, e = off + mm.start(), off + mm.end()
                         if not any(a < e and s < b for a, b in covered.get(rel, [])):
                             findings.append(_mk(rel, text, s, e, "password", MEDIUM, f"llm-sweep:{llm.model}"))
                             covered.setdefault(rel, []).append((s, e))
                             stats["sweep"] += 1
-                        i = chunk.find(val, i + len(val))
         stats["seconds"]["sweep"] = round(time.time() - t1, 1)
         log(f"model: sweep added {stats['sweep']} spans in {stats['seconds']['sweep']}s")
 

@@ -35,6 +35,7 @@ notes-audit-export inventory                    # dry run: counts, folders, size
 notes-audit-export run --mode audit-only        # full scan, masked report, nothing released
 notes-audit-export run                          # export-clean: redact, self-scan, release
 notes-audit-export run --fast                   # same, without the model layer (~25 s instead of ~30 min)
+notes-audit-export run --reuse-model <run-id>   # skip the model layer, re-apply its results from that run (unchanged notes only)
 notes-audit-export review                       # local page to decide held findings (127.0.0.1 only)
 notes-audit-export review --tailscale           # same, on this Mac's Tailscale address only (phone; not the LAN)
 notes-audit-export scan <dir>                   # run the scanner stack over any directory
@@ -48,7 +49,7 @@ source sha256), plus `report.md`, `findings.json`, `manifest.json` and `run.log`
 
 - **HIGH** findings (credential-shaped) **hold the note** in quarantine; it is not released.
 - **MEDIUM** findings (prose passwords, PINs/codes, signed URLs, high-entropy strings,
-  security answers) are **redacted** in place as `[REDACTED:<type>:#<hash>]`, and the note is released.
+  security answers) are **redacted** in place as `[REDACTED:#<hash>]` (the type is in the report and the local redaction map), and the note is released.
 - The report lists every finding by note, with type, detector, line and a mask (first/last 2
   characters, length, hash). It never shows the value. Decide held findings in
   `notes-audit-export review`: a page on 127.0.0.1 showing each finding with ±2 lines of context,

@@ -15,8 +15,10 @@ from pathlib import Path
 
 HIGH, MEDIUM = "HIGH", "MEDIUM"
 
-# Redaction tokens look like [REDACTED:kind:#abcd2345]; never re-flag them.
-REDACTION_RE = re.compile(r"\[REDACTED:[a-z_]+:#[a-z2-7]{8}\]")
+# Redaction tokens look like [REDACTED:#abcd2345] (older runs: [REDACTED:kind:#abcd2345]);
+# never re-flag them. The type is kept out of new tokens because "password:" inside a token
+# makes keyword scanners read the rest of the line as a password.
+REDACTION_RE = re.compile(r"\[REDACTED:(?:[a-z_]+:)?#[a-z2-7]{8}\]")
 
 
 def short_hash(value: str, n: int) -> str:
