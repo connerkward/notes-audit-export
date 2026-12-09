@@ -194,6 +194,13 @@ def scan_text(text: str, cats: dict) -> list[tuple[int, int, str, str, str]]:
         if val.lower() not in _ADJ_STOP and val.lower() not in _PROSE_STOP and len(val) >= 3:
             add(m.start(1), m.start(1) + len(val), "password", MEDIUM, "keyword-adjacent")
     for m in _PWM_HEADER.finditer(text):
+        g = m.group()
+        if "," in g and not g.lstrip().startswith(("<", "\"")):
+            # A CSV header is a row of short column names ("url,username,password"), not prose
+            # that happens to mention both words ("salt, hash password, store with username").
+            fields = [f.strip().strip('"') for f in g.split(",")]
+            if len(fields) < 3 or any(len(f) > 25 or len(f.split()) > 2 for f in fields):
+                continue
         # A password-manager export: the whole note is the secret.
         add(0, len(text), "password_manager_export", HIGH, "password-manager-export")
 

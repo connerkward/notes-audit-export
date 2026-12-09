@@ -28,5 +28,19 @@ class AttachmentNames(unittest.TestCase):
         self.assertTrue([f for f in fs if f.kind == "password"])
 
 
+class PasswordManagerExport(unittest.TestCase):
+    def _kinds(self, body):
+        d = Path(tempfile.mkdtemp())
+        (d / "a.md").write_text(body)
+        return {f.kind for f in scan_tree(d, config.load(d / "none.toml"))}
+
+    def test_csv_header_caught(self):
+        self.assertIn("password_manager_export", self._kinds("x\n\nname,url,username,password,totp\na,b,c,d,e\n"))
+
+    def test_design_prose_not_caught(self):
+        body = "x\n\n* Auth -> generate random salt, hash password, store in db with username as key.\n"
+        self.assertNotIn("password_manager_export", self._kinds(body))
+
+
 if __name__ == "__main__":
     unittest.main()
