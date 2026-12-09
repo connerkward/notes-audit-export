@@ -24,6 +24,7 @@ def main(argv=None) -> int:
     r.add_argument("--resolve-high", choices=["redact", "exclude"],
                    help="bulk decision for every undecided HIGH finding (logged)")
     r.add_argument("--confirm-raw", default="", help=f'required for export-raw: "{pipeline.RAW_CONFIRM}"')
+    r.add_argument("--no-model", action="store_true", help="skip the local-model layer (logged)")
     s = sub.add_parser("scan", help="run the full scanner stack over any directory")
     s.add_argument("dir", type=Path)
     a = ap.parse_args(argv)
@@ -43,7 +44,8 @@ def main(argv=None) -> int:
             return 1 if fs else 0
         mode = "inventory" if a.cmd == "inventory" else a.mode
         res = pipeline.run(cfg, mode, resolve_high=getattr(a, "resolve_high", None),
-                           raw_confirm=getattr(a, "confirm_raw", ""))
+                           raw_confirm=getattr(a, "confirm_raw", ""),
+                           model_layer=False if getattr(a, "no_model", False) else None)
     except ScannerError as e:
         print(f"ABORT (scanner): {e}", file=sys.stderr)
         return 3

@@ -33,6 +33,16 @@ high_entropy = true          # unexplained high-entropy strings
 gitleaks = "8.30.1"          # exact versions; a drift aborts the run
 "detect-secrets" = "1.5.0"
 
+[model]
+# Spec step 3 (P2). Needs: uv tool install -e '.[model]' and LM Studio serving the adjudicator.
+enabled = true               # GLiNER-PII + adjudicator; `run --no-model` skips it (logged)
+gliner = true                # knowledgator/gliner-pii-base-v1.0, int8 ONNX, offline
+gliner_threshold = 0.5
+adjudicator = "qwen3-4b-instruct-2507-mlx"   # LM Studio model id; "" = GLiNER only
+endpoint = "http://127.0.0.1:1234/v1"        # must be loopback
+sweep = true                 # LLM sweep over chunks that contain credential cue words
+judge_masked = true          # adjudicator sees the candidate's shape only (spec); false = sees the value (local only)
+
 [policy]
 # HIGH findings hold their note in quarantine until you decide (below).
 # MEDIUM findings are redacted and the note continues.

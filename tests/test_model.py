@@ -1,0 +1,100 @@
+"""Safety properties of the model layer, with the LLM stubbed (no models needed)."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from notes_audit_export import config, model, pipeline
+from notes_audit_export.scan import ScannerError, _mk
+from notes_audit_export.scan.structural import HIGH, MEDIUM
+from tests.test_acceptance import _flags, _note
+
+
+class FakeLLM:
+    def __init__(self, verdict="not_secret", sweep_items=()):
+        self.verdict, self.items, self.calls, self.model = verdict, list(sweep_items), 0, "fake"
+        self.seen = []
+
+    def judge(self, excerpt, kind):
+        self.seen.append(excerpt)
+        return self.verdict
+
+    def sweep(self, chunk):
+        return self.items
+
+
+def _cfg(tmp: Path):
+    cfg = config.load(tmp / "none.toml")
+    cfg["paths"].update(quarantine=tmp / "q", release=tmp / "out", log=tmp / "runs.log")
+    cfg["model"].update(gliner=False, adjudicator="fake", sweep=True)
+    return cfg
+
+
+class ModelLayer(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cfg = _cfg(self.tmp)
+        self._orig = model.LLM
+
+    def tearDown(self):
+        model.LLM = self._orig
+
+    def _use(self, fake):
+        model.LLM = lambda cfg, m=None: fake
+
+    def test_endpoint_must_be_loopback(self):
+        self.cfg["model"]["endpoint"] = "http://10.0.0.5:1234/v1"
+        with self.assertRaises(ScannerError):
+            self._orig(self.cfg)
+
+    def test_adjudicator_cannot_dismiss_high_or_scanner_findings(self):
+        fake = FakeLLM("not_secret")
+        self._use(fake)
+        text = "x\n\npassword: hunter22\nmy pin is 4821\n"
+        hi = _mk("a.md", text, text.index("hunter22"), text.index("hunter22") + 8, "password", HIGH,
+                 "structural:keyword-assignment")
+        pack = _mk("a.md", text, 0, 1, "secret", MEDIUM, "detect-secrets:Hex High Entropy String")
+        med = _mk("a.md", text, text.index("4821"), text.index("4821") + 4, "password", MEDIUM, "structural:prose-password")
+        kept, dismissed, _ = model.run_layer({"a.md": text}, [hi, pack, med], self.cfg, log=lambda m: None)
+        self.assertIn(hi, kept)
+        self.assertIn(pack, kept)
+        self.assertEqual(dismissed, [med])
+
+    def test_judge_sees_shape_not_value(self):
+        fake = FakeLLM("secret")
+        self._use(fake)
+        text = "x\n\nmy pin is Tulip-Harbor-93\n"
+        s = text.index("Tulip")
+        f = _mk("a.md", text, s, s + 15, "password", MEDIUM, "structural:prose-password")
+        model.run_layer({"a.md": text}, [f], self.cfg, log=lambda m: None)
+        self.assertTrue(fake.seen)
+        self.assertNotIn("Tulip-Harbor-93", fake.seen[0])
+        self.assertIn("shape=Aaaa…-Aaaa…-99", fake.seen[0])
+
+    def test_sweep_ignores_values_not_in_text(self):
+        self._use(FakeLLM("secret", [{"value": "invented-secret", "kind": "password"},
+                                     {"value": "Bluefin1997", "kind": "password"}]))
+        text = "x\n\nthe wifi at mom's place is Bluefin1997 btw\n"
+        kept, _, st = model.run_layer({"a.md": text}, [], self.cfg, log=lambda m: None)
+        self.assertEqual([text[f.start:f.end] for f in kept], ["Bluefin1997"])
+
+    def test_dismissed_values_do_not_block_release(self):
+        self._use(FakeLLM("not_secret"))
+        n = _note(900, "Bread", "Bread\n\nThe secret to good bread is time.\n")
+        res = pipeline.run(self.cfg, "export-clean", notes=[n], flags=_flags([n]), model_layer=True)
+        self.assertEqual(res.status, "released", res.message)
+        self.assertEqual(res.counts["dismissed"], 1)
+        self.assertIn("is time.", (res.release_dir / "notes").rglob("*.md").__next__().read_text())
+
+    def test_sweep_finding_is_redacted_on_release(self):
+        self._use(FakeLLM("secret", [{"value": "Bluefin1997", "kind": "password"}]))
+        n = _note(901, "Mom", "Mom\n\nthe wifi at mom's place is Bluefin1997 btw\n")
+        res = pipeline.run(self.cfg, "export-clean", notes=[n], flags=_flags([n]), model_layer=True)
+        self.assertEqual(res.status, "released", res.message)
+        out = "".join(p.read_text() for p in (res.release_dir / "notes").rglob("*.md"))
+        self.assertNotIn("Bluefin1997", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

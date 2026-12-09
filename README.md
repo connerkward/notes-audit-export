@@ -91,9 +91,28 @@ NOTES_LIVE=1 python3 -m unittest tests.test_acceptance.Live   # real store: lock
 
 Canary secrets are generated fresh on each run and never committed.
 
-## Not built yet (spec P2/P3)
+## Local-model layer (P2)
 
-- Local-model adjudication of flagged snippets and the semantic sweep (LM Studio/Ollama).
+On by default (`[model]` in the config). Needs `uv tool install -e '.[model]'`, the GLiNER weights
+(`hf download knowledgator/gliner-pii-base-v1.0 --include 'onnx/model_quint8.onnx' '*.json' spm.model`),
+and LM Studio serving the adjudicator on `127.0.0.1:1234`. `run --no-model` skips the layer, and the
+run log records the skip.
+
+- **GLiNER-PII** (int8 ONNX, offline) tags credential-class spans in every note with our labels
+  (password, PIN, recovery code, bank account, …). Its hits are MEDIUM, so they get redacted.
+- **Cue-gated sweep:** chunks containing words like wifi, code, backup, lockbox or maiden go to the
+  LLM, which names secret values. A value is used only if it appears verbatim in the chunk.
+- **Adjudicator:** rules on MEDIUM hits from the heuristic rules and GLiNER, and can **only
+  dismiss** them. HIGH findings and gitleaks/detect-secrets hits are never sent to it. By default
+  it sees ±2 lines with the candidate replaced by its character shape (`Aaaa…-99`).
+  `judge_masked = false` shows it the value; that stays on the Mac but is a policy choice.
+- The endpoint must be loopback, or the run aborts.
+
+Benchmark: `bench/model_bench.py`. The results and the choice of model are in
+[`docs/experiments/2026-12-09-model-layer.md`](docs/experiments/2026-12-09-model-layer.md).
+
+## Not built yet (spec P3)
+
 - OCR/QR of image and PDF attachments. Attachments currently export as `[attachment: name]`.
 - Encrypted-archive output option.
 

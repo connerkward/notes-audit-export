@@ -116,6 +116,7 @@ class Acceptance(unittest.TestCase):
         self.cfg["paths"].update(quarantine=self.tmp / "q", release=self.tmp / "out", log=self.tmp / "runs.log")
 
     def _run(self, notes, **kw):
+        kw.setdefault("model_layer", False)  # deterministic suite; the model layer has tests/test_model.py
         return pipeline.run(self.cfg, kw.pop("mode", "export-clean"), notes=notes, flags=_flags(notes), **kw)
 
     def test_canary_default_holds_every_canary(self):
@@ -157,7 +158,8 @@ class Acceptance(unittest.TestCase):
         half = _note(401, "Half", f"Half\n\n{marker}\n")
         flags = _flags([locked, half])
         flags[half.note_id]["locked"] = True
-        res = pipeline.run(self.cfg, "export-clean", notes=[locked, half, _note(402, "ok", "ok\n")], flags=flags)
+        res = pipeline.run(self.cfg, "export-clean", notes=[locked, half, _note(402, "ok", "ok\n")], flags=flags,
+                           model_layer=False)
         qtext = _all_text(self.tmp / "q")
         self.assertNotIn(marker, qtext)
         self.assertNotIn(marker, _all_text(res.release_dir))

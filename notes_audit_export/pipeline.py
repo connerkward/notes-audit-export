@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,7 +182,8 @@ def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
 
 
 def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str = "",
-        notes=None, flags=None, run_id: str | None = None, external: bool = True) -> RunResult:
+        notes=None, flags=None, run_id: str | None = None, external: bool = True,
+        model_layer: bool | None = None) -> RunResult:
     run_id = run_id or new_run_id()
     qdir = _private_dir(cfg["paths"]["quarantine"] / run_id)
     res = RunResult(run_id, mode, "failed", qdir)
@@ -204,9 +206,23 @@ def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str 
             return _release(cfg, res, cand, len(index))
 
         findings = scan_tree(qdir / "staged", cfg, external=external)
+        dismissed: list[Finding] = []
+        use_model = cfg["model"]["enabled"] if model_layer is None else model_layer
+        if use_model:
+            from . import model
+            texts = {rel: (qdir / "staged" / rel).read_text() for rel in index}
+            findings, dismissed, mstats = model.run_layer(texts, findings, cfg,
+                                                          log=lambda m: print(_log(cfg, f"run={run_id} {m}"),
+                                                                              file=sys.stderr, flush=True))
+            res.counts["model"] = mstats
+        else:
+            _log(cfg, f"run={run_id} model layer SKIPPED")
         plan, annotated = gate(findings, index, cfg, resolve_high)
+        annotated += [(finding_id(index[f.file].note_id, f.value_hash), f,
+                       f"dismissed by adjudicator ({cfg['model']['adjudicator']})") for f in dismissed]
+        dismissed_keys = {(index[f.file].note_id, f.value_hash) for f in dismissed}
         counts = {a: sum(1 for p in plan.values() if p["action"] == a) for a in ("release", "held", "excluded")}
-        res.counts = {"eligible": len(index), "findings": len(findings), **counts}
+        res.counts.update({"eligible": len(index), "findings": len(findings), "dismissed": len(dismissed), **counts})
 
         if mode == "audit-only":
             (qdir / "report.md").write_text(report.render(run_id, mode, man, index, plan, annotated, res.counts))
@@ -216,7 +232,7 @@ def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str 
             return res
 
         cand, released = _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode)
-        residual = _residual(scan_tree(cand, cfg, external=external), released, cfg)
+        residual = _residual(scan_tree(cand, cfg, external=external), released, cfg, dismissed_keys)
         if residual:
             (qdir / "residual.json").write_text(json.dumps([f.to_dict() for f in residual], indent=1))
             res.status = "blocked"
@@ -267,7 +283,7 @@ def _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode):
     return cand, released
 
 
-def _residual(findings: list[Finding], released: dict, cfg: dict) -> list[Finding]:
+def _residual(findings: list[Finding], released: dict, cfg: dict, dismissed_keys=frozenset()) -> list[Finding]:
     """Findings in the finished output that no decision accounts for."""
     allow = set(cfg["policy"].get("allowlist", []))
     decisions = cfg.get("decisions", {})
@@ -275,7 +291,8 @@ def _residual(findings: list[Finding], released: dict, cfg: dict) -> list[Findin
     out = []
     for f in findings:
         note_id = by_path.get(f.file)
-        if f.value_hash in allow or (note_id and decisions.get(finding_id(note_id, f.value_hash)) == "allowlist"):
+        if (f.value_hash in allow or (note_id, f.value_hash) in dismissed_keys
+                or (note_id and decisions.get(finding_id(note_id, f.value_hash)) == "allowlist")):
             continue
         out.append(f)
     return out

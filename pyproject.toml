@@ -5,6 +5,9 @@ description = "Audit and export Apple Notes to Markdown with a fail-closed, offl
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+model = ["gliner==0.2.30", "onnxruntime>=1.20"]
+
 [project.scripts]
 notes-audit-export = "notes_audit_export.cli:main"
 
