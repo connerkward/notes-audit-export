@@ -10,9 +10,11 @@ It works on its own at the terminal, and it is the engine behind the
 [Rich Notes Bridge](https://github.com/connerkward/muse-apple-notes-rich-bridge)
 `export_all` op. The bridge only triggers this CLI, so the two never drift apart.
 
-Spec: `central/wikis/projects/notes-mass-export-audit.md`. P0 to P2 are built here, with the deterministic
+Built from a private design spec in phases. P0 to P2 are built here, with the deterministic
 layer on off-the-shelf engines (Betterleaks, Entire's redaction pipeline, detect-secrets). P3 (attachments) is not started:
 every export says so in a `notice`.
+
+MIT licensed.
 
 ## Install
 
