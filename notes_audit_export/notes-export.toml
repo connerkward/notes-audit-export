@@ -40,6 +40,7 @@ betterleaks = "1.10.1"       # gitleaks successor by its author; typed provider 
 enabled = true               # GLiNER-PII + adjudicator; `run --no-model` skips it (logged)
 gliner = true                # knowledgator/gliner-pii-base-v1.0, int8 ONNX, offline
 gliner_threshold = 0.5
+gliner_workers = 0           # processes for GLiNER, 1 onnxruntime thread each; 0 = auto (CPUs - 2, max 8). Same spans as 1
 adjudicator = "qwen3-4b-instruct-2507-mlx"   # LM Studio model id; "" = GLiNER only
 endpoint = "http://127.0.0.1:1234/v1"        # must be loopback
 sweep = true                 # LLM sweep over chunks that contain credential cue words

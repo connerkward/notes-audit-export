@@ -133,5 +133,31 @@ class ModelLayer(unittest.TestCase):
         self.assertIs(seen[1], llm.JUDGE_SYSTEM)
 
 
+class GlinerWorkers(unittest.TestCase):
+    """NAE-6: the worker pool returns exactly the spans of the single-process scan (real model, synthetic text)."""
+
+    def test_pool_matches_single_process(self):
+        try:
+            model._gliner_dir()
+            import gliner  # noqa: F401
+        except (ScannerError, ImportError):
+            self.skipTest("GLiNER extra or weights not installed")
+        texts = {f"n{i}.md": f"Note {i}\n\nthe wifi at the cabin is Harbor{4100 + i} btw\nmy pin is {7300 + i}\n"
+                 f"groceries: eggs, flour, butter\nGym locker number {200 + i}, row C.\n" for i in range(12)}
+        cfg = config.load(Path("/nonexistent"))
+        got = {}
+        for w in (1, 2):
+            cfg["model"]["gliner_workers"] = w
+            fs = model.Gliner(cfg).scan(texts, log=lambda m: None)
+            got[w] = sorted((f.file, f.start, f.end, f.kind, f.detector) for f in fs)
+        self.assertTrue(got[1])
+        self.assertEqual(got[1], got[2])
+
+    def test_auto_worker_count(self):
+        self.assertGreaterEqual(model.gliner_workers({"model": {"gliner_workers": 0}}), 1)
+        self.assertLessEqual(model.gliner_workers({"model": {"gliner_workers": 0}}), 8)
+        self.assertEqual(model.gliner_workers({"model": {"gliner_workers": 3}}), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,6 +113,9 @@ run log records the skip.
 
 - **GLiNER-PII** (int8 ONNX, offline) tags credential-class spans in every note with our labels
   (password, PIN, recovery code, bank account, …). Its hits are MEDIUM, so they get redacted.
+  It runs in `gliner_workers` processes (0 = auto), which gives the same spans as one process,
+  faster ([`2026-12-14-gliner-speed.md`](docs/experiments/2026-12-14-gliner-speed.md): CoreML,
+  batching and the fp16 export were tried and rejected).
 - **Cue-gated sweep:** chunks containing words like wifi, code, backup, lockbox or maiden, or a
   security-question topic (first pet, first car, best friend, favourite teacher, parents met, …),
   go to the LLM, which names secret values. A value is used only if it appears verbatim in the chunk.

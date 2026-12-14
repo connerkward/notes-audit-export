@@ -30,7 +30,7 @@ from .scan import Finding, ScannerError, _mk
 from .scan.structural import HIGH, MEDIUM, SECQ_TOPICS
 
 GLINER_REPO = "knowledgator/gliner-pii-base-v1.0"
-GLINER_ONNX = "onnx/model_quint8.onnx"   # the fp16 export fails to load in onnxruntime 1.32 (Cast type mismatch)
+GLINER_ONNX = "onnx/model_quint8.onnx"   # the fp16 export fails to load in onnxruntime 1.32.0 (Cast type mismatch; rechecked 2026-12-14)
 
 # label -> finding kind
 GLINER_LABELS = {
@@ -95,43 +95,131 @@ def _chunks(text: str, start: int, limit: int):
 # ------------------------------------------------------------------ GLiNER
 
 
+def _gliner_dir() -> str:
+    snaps = sorted(glob.glob(os.path.expanduser(
+        f"~/.cache/huggingface/hub/models--{GLINER_REPO.replace('/', '--')}/snapshots/*/{GLINER_ONNX}")))
+    if not snaps:
+        raise ScannerError(f"GLiNER weights missing; download once: hf download {GLINER_REPO} "
+                           f"--include '{GLINER_ONNX}' '*.json' spm.model")
+    return str(Path(snaps[-1]).parent.parent)
+
+
+def _load_gliner(model_dir: str, threads: int = 0):
+    """int8 ONNX on the CPU execution provider. threads=0 lets onnxruntime pick."""
+    os.environ["HF_HUB_OFFLINE"] = "1"   # never phone home at run time
+    import warnings
+    warnings.filterwarnings("ignore")
+    import onnxruntime as ort
+    from gliner import GLiNER
+    so = ort.SessionOptions()
+    if threads:
+        so.intra_op_num_threads = threads
+    return GLiNER.from_pretrained(model_dir, load_onnx_model=True, load_tokenizer=True, onnx_model_file=GLINER_ONNX,
+                                 runtime_options={"providers": ["CPUExecutionProvider"], "session_options": so})
+
+
+def gliner_workers(cfg: dict) -> int:
+    w = int(cfg["model"].get("gliner_workers", 0) or 0)
+    return w if w > 0 else max(1, min(8, (os.cpu_count() or 2) - 2))
+
+
+# Worker-process state (spawned processes; one single-threaded session each).
+_W: dict = {}
+
+
+def _worker_init(model_dir: str, threshold: float) -> None:
+    _W["model"] = _load_gliner(model_dir, threads=1)
+    _W["threshold"] = threshold
+
+
+def _worker_predict(chunk: str) -> list[dict]:
+    return _W["model"].predict_entities(chunk, list(GLINER_LABELS), threshold=_W["threshold"])
+
+
 class Gliner:
+    """GLiNER over every chunk of every note, one chunk per call (batch size 1).
+
+    Speed (NAE-6, M1 Max): one chunk per call does not use 10 cores well, so chunks are spread
+    over `gliner_workers` spawned processes with one onnxruntime thread each (0 = auto: CPU
+    count - 2, at most 8). Each chunk still runs alone through the same int8 graph, so spans are
+    identical to the single-process run. Not used, because the spans change or it is slower:
+    batching (dynamic int8 quantisation scales over the whole padded batch), the CoreML
+    execution provider (71 partitions, ~2.6x slower; MLProgram fails on unbounded dims), and the
+    fp16 export (still fails to load in onnxruntime 1.32.0). If the pool fails, the scan falls
+    back to one in-process session and logs it.
+    """
+
     def __init__(self, cfg: dict):
         try:
             from gliner import GLiNER  # noqa: F401
         except ImportError:
             raise ScannerError("model layer enabled but gliner is not installed: uv tool install -e '.[model]'")
-        snaps = sorted(glob.glob(os.path.expanduser(
-            f"~/.cache/huggingface/hub/models--{GLINER_REPO.replace('/', '--')}/snapshots/*/{GLINER_ONNX}")))
-        if not snaps:
-            raise ScannerError(f"GLiNER weights missing; download once: hf download {GLINER_REPO} "
-                               f"--include '{GLINER_ONNX}' '*.json' spm.model")
-        os.environ["HF_HUB_OFFLINE"] = "1"   # never phone home at run time
-        import warnings
-        warnings.filterwarnings("ignore")
-        from gliner import GLiNER
-        self.model = GLiNER.from_pretrained(str(Path(snaps[-1]).parent.parent), load_onnx_model=True,
-                                            load_tokenizer=True, onnx_model_file=GLINER_ONNX)
+        self.model_dir = _gliner_dir()
         self.threshold = cfg["model"]["gliner_threshold"]
+        self.workers = gliner_workers(cfg)
+        self._model = None
+
+    @property
+    def model(self):
+        if self._model is None:
+            self._model = _load_gliner(self.model_dir)
+        return self._model
+
+    def _predict_all(self, chunks: list[str], log, progress) -> list[list[dict]]:
+        labels = list(GLINER_LABELS)
+        if self.workers > 1 and len(chunks) >= 2 * self.workers:
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            try:
+                res = []
+                with ProcessPoolExecutor(self.workers, mp_context=mp.get_context("spawn"), initializer=_worker_init,
+                                         initargs=(self.model_dir, self.threshold)) as ex:
+                    for r in ex.map(_worker_predict, chunks, chunksize=8):
+                        res.append(r)
+                        progress(len(res))
+                return res
+            except Exception as e:   # BrokenProcessPool, spawn failure, ...
+                log(f"model: GLiNER worker pool failed ({type(e).__name__}: {e}); falling back to one process")
+        res = []
+        for c in chunks:
+            res.append(self.model.predict_entities(c, labels, threshold=self.threshold))
+            progress(len(res))
+        return res
 
     def scan(self, texts: dict[str, str], log=print) -> list[Finding]:
         out = []
-        labels = list(GLINER_LABELS)
-        t0, n = time.time(), len(texts)
-        for i, (rel, text) in enumerate(texts.items(), 1):
-            if i % 250 == 0:
-                log(_progress("GLiNER", i, n, t0))
+        jobs = []   # (rel, offset, chunk)
+        for rel, text in texts.items():
             fm = _FM.match(text)
             for off, chunk in _chunks(text, fm.end() if fm else 0, 1000):
-                if not chunk.strip():
+                if chunk.strip():
+                    jobs.append((rel, off, chunk))
+        # progress by notes: chunk index -> notes fully done
+        note_of = {}
+        order = {rel: i for i, rel in enumerate(texts, 1)}
+        last_chunk = {}
+        for j, (rel, _, _) in enumerate(jobs, 1):
+            last_chunk[rel] = j
+        for rel, j in last_chunk.items():
+            note_of[j] = order[rel]
+        t0, n, step = time.time(), len(texts), [250]
+
+        def progress(done_chunks: int) -> None:
+            i = note_of.get(done_chunks)
+            if i and i >= step[0]:
+                log(_progress("GLiNER", i, n, t0))
+                step[0] = (i // 250 + 1) * 250
+
+        preds = self._predict_all([c for _, _, c in jobs], log, progress)
+        for (rel, off, _), ents in zip(jobs, preds):
+            text = texts[rel]
+            for e in ents:
+                val = e["text"].strip()
+                if len(val) < 3 or val.lower() in _LABEL_WORDS or set(val.lower().split()) <= _LABEL_WORDS:
                     continue
-                for e in self.model.predict_entities(chunk, labels, threshold=self.threshold):
-                    val = e["text"].strip()
-                    if len(val) < 3 or val.lower() in _LABEL_WORDS or set(val.lower().split()) <= _LABEL_WORDS:
-                        continue
-                    s = off + e["start"]
-                    out.append(_mk(rel, text, s, off + e["end"], GLINER_LABELS[e["label"]], MEDIUM,
-                                   f"gliner:{e['label']}"))
+                s = off + e["start"]
+                out.append(_mk(rel, text, s, off + e["end"], GLINER_LABELS[e["label"]], MEDIUM,
+                               f"gliner:{e['label']}"))
         return out
 
 
