@@ -42,5 +42,60 @@ class PasswordManagerExport(unittest.TestCase):
         self.assertNotIn("password_manager_export", self._kinds(body))
 
 
+class SecurityAnswers(unittest.TestCase):
+    """NAE-3: security-question answers with and without a cue word (synthetic values)."""
+    POS = [
+        ("first pet was Quillfeather", "Quillfeather"),
+        ("first pet was Quillfeather (security q for amex)", "Quillfeather"),
+        ("mom's maiden name Ostrowicz", "Ostrowicz"),
+        ("my first car was a Zephyrmobile, bought it used", "Zephyrmobile"),
+        ("grew up on Vexmoor Road until I was 12", "Vexmoor Road"),
+        ("childhood best friend Thaddeus", "Thaddeus"),
+        ("favorite teacher was Mrs. Quenby", "Quenby"),
+        ("city where my parents met: Blyxford", "Blyxford"),
+        ("high school mascot was the Gryphlets", "Gryphlets"),
+        ("Bank secret q - first car? Zephyrmobile", "Zephyrmobile"),
+        ("Mother's maiden name? Ostrowicz", "Ostrowicz"),
+    ]
+    NEG = [
+        "Set up security questions for the new bank account this weekend.",
+        "Our first pet together will probably be a rescue cat.",
+        "My first car was a nightmare, broke down every winter.",
+        "Grandma asked about her maiden name for the family tree project.",
+        "I grew up on the east coast and still miss the fall.",
+        "Lunch with my childhood best friend next Thursday.",
+        "Write a thank-you card to my favorite teacher from middle school.",
+        "My parents met in college, at a dorm party.",
+        "Lunch with my childhood best friend The day after.",
+    ]
+
+    def _secq(self, line):
+        from notes_audit_export.scan.structural import scan_text
+        text = f"x\n\n{line}\n"
+        return [text[s:e] for s, e, kind, _, _ in scan_text(text, {}) if kind == "security_answer"]
+
+    def test_answers_caught_with_and_without_cue(self):
+        for line, value in self.POS:
+            with self.subTest(line=line):
+                self.assertIn(value, " ".join(self._secq(line)))
+
+    def test_topic_mentions_without_an_answer_not_caught(self):
+        for line in self.NEG:
+            with self.subTest(line=line):
+                self.assertEqual(self._secq(line), [])
+
+    def test_category_toggle_off(self):
+        from notes_audit_export.scan.structural import scan_text
+        hits = scan_text("x\n\nfirst pet was Quillfeather\n", {"security_answers": False})
+        self.assertFalse([h for h in hits if h[2] == "security_answer"])
+
+    def test_bare_fact_reaches_the_llm_sweep(self):
+        from notes_audit_export.model import SWEEP_CUES
+        for line in ("childhood best friend Thaddeus", "grew up on Vexmoor Road", "high school mascot was the Gryphlets",
+                     "my parents met in Blyxford", "favourite teacher Mr. Quenby"):
+            with self.subTest(line=line):
+                self.assertTrue(SWEEP_CUES.search(line))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,7 @@ The flagged benign notes were the same three sentences across seeds: the flight 
 spec requires. Showing the judge the value (`judge_masked = false`, still on the Mac) cuts benign
 flags from 15 to 5 per 90 at the same catch rate. That is a policy decision for Conner. Remaining
 miss: "first pet was X" with no keyword the sweep recognises as a security answer.
+(Addressed 2026-12-14, NAE-3: [`2026-12-14-security-answers.md`](2026-12-14-security-answers.md).)
 
 Human verdict: pending.
 

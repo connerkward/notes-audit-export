@@ -113,17 +113,22 @@ run log records the skip.
 
 - **GLiNER-PII** (int8 ONNX, offline) tags credential-class spans in every note with our labels
   (password, PIN, recovery code, bank account, …). Its hits are MEDIUM, so they get redacted.
-- **Cue-gated sweep:** chunks containing words like wifi, code, backup, lockbox or maiden go to the
-  LLM, which names secret values. A value is used only if it appears verbatim in the chunk.
+- **Cue-gated sweep:** chunks containing words like wifi, code, backup, lockbox or maiden, or a
+  security-question topic (first pet, first car, best friend, favourite teacher, parents met, …),
+  go to the LLM, which names secret values. A value is used only if it appears verbatim in the chunk.
 - **Adjudicator:** rules on MEDIUM hits from the heuristic rules and GLiNER, and can **only
   dismiss** them. HIGH findings and Betterleaks, Entire and detect-secrets hits are never sent to
   it. It sees ±2 lines of context including the candidate value (Conner's call, 2026-12-09: on the
   benchmark this cut false flags from 15 to 5 per 90 at the same catch rate; the value never leaves
   the Mac). `judge_masked = true` hides the value and shows only its character shape (`Aaaa…-99`).
+  Security-answer candidates get their own judge prompt (a plain name can be one; the general prompt
+  says names are not secrets).
 - The endpoint must be loopback, or the run aborts.
 
 Benchmark: `bench/model_bench.py`. The results and the choice of model are in
-[`docs/experiments/2026-12-09-model-layer.md`](docs/experiments/2026-12-09-model-layer.md).
+[`docs/experiments/2026-12-09-model-layer.md`](docs/experiments/2026-12-09-model-layer.md);
+security-question answers with and without cue words in
+[`docs/experiments/2026-12-14-security-answers.md`](docs/experiments/2026-12-14-security-answers.md).
 
 ## Not built yet (spec P3)
 

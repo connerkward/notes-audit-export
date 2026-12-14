@@ -115,6 +115,23 @@ class ModelLayer(unittest.TestCase):
         out = "".join(p.read_text() for p in (res.release_dir / "notes").rglob("*.md"))
         self.assertNotIn("Bluefin1997", out)
 
+    def test_sweep_drops_question_words_keeps_answer(self):
+        self._use(FakeLLM("secret", [{"value": "maiden name", "kind": "security answer"},
+                                     {"value": "first pet", "kind": "security answer"},
+                                     {"value": "Quillfeather", "kind": "security answer"}]))
+        text = "x\n\nmom's maiden name and first pet: Quillfeather\n"
+        kept, _, _ = model.run_layer({"a.md": text}, [], self.cfg, log=lambda m: None)
+        self.assertEqual([text[f.start:f.end] for f in kept], ["Quillfeather"])
+
+    def test_security_answers_get_their_own_judge_prompt(self):
+        seen = []
+        llm = self._orig(dict(self.cfg, model={**self.cfg["model"], "adjudicator": "x"}))
+        llm._ask = lambda system, user, schema: seen.append(system) or {"verdict": "secret"}
+        llm.judge("first pet was Quillfeather", "security_answer")
+        llm.judge("pin 4821", "pin_or_code")
+        self.assertIs(seen[0], llm.SECQ_JUDGE_SYSTEM)
+        self.assertIs(seen[1], llm.JUDGE_SYSTEM)
+
 
 if __name__ == "__main__":
     unittest.main()

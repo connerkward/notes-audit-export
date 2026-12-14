@@ -129,10 +129,30 @@ _PIN = re.compile(
     r"(?i)\b(?:pin|passcode|door code|gate code|alarm code|safe code|lock code|garage code|lockbox|key ?box"
     r"|combination|combo|entry code|access code|keypad code|code to the [\w ]{1,20}?)\b"
     r"(?:\s*(?:#|no\.?|number|code))?\s*(?:[:=\-]|is)?\s*(\d[\d\- ]{2,10}\d|\d{3,})\b")
+# Security-question topics. Shared by the two _SECQ rules and by the model layer's sweep cues.
+SECQ_TOPICS = (
+    r"security (?:question|answer)s?|secret (?:question|answer)s?|recovery questions?|sec\.? (?:q|answer)s?"
+    r"|secret q|(?:mother|mom|mum)'?s maiden name|maiden name"
+    r"|first (?:pet|dog|cat|car|school|street|concert)(?:'?s name)?"
+    r"|street (?:I|you|we) grew up on|street you grew up|grew up on"
+    r"|childhood (?:best friend|nickname|hero|street|pet|home town|hometown)|best friend (?:growing up|as a kid)"
+    r"|favou?rite (?:teacher|childhood \w+)|city (?:where )?(?:my |your |our )?parents met(?: in| at)?|parents met in"
+    r"|city (?:you were|were you|I was) born|(?:high|elementary|middle|grade) school mascot"
+    r"|(?:father|dad)'?s middle name"
+)
+# Answer after a separator ("first pet: X", "maiden name? X", "first car -> X"), anything to end of line.
 _SECQ = re.compile(
-    r"(?im)^.*\b(?:security (?:question|answer)s?|secret question|mother'?s maiden name|maiden name"
-    r"|first pet|first (?:car|school|street)|street you grew up|city (?:you were|were you) born|favou?rite teacher)\b"
-    r"[^\n]*?[:=?]\s*(\S[^\n]*)$")
+    rf"(?im)^.*\b(?:{SECQ_TOPICS})\b[^\n]*?(?:[:=?]|->|\s-\s)\s*(\S[^\n]*)$")
+# Answer stated as a fact, no separator ("first pet was X", "mom's maiden name X", "grew up on X Road",
+# "favorite teacher was Mrs. X"): only a capitalised name right after the topic, so prose that merely
+# mentions the topic ("my first car was a nightmare", "lunch with my childhood best friend") is not hit.
+_SECQ_FACT = re.compile(
+    rf"(?i:\b(?:{SECQ_TOPICS}))\b(?:'s)?(?:\s+(?i:was|is|were|=))?"
+    r"\s+(?:(?i:a|an|the|Mr\.?|Mrs\.?|Ms\.?|Miss|Dr\.?|Coach)\s+)?"
+    r"([A-Z][\w'’-]{2,}(?:[ -][A-Z][\w'’-]+){0,2})")
+_SECQ_FACT_STOP = {"The", "And", "But", "When", "Then", "This", "That", "Not", "Was", "She", "His", "Her", "They",
+                   "Our", "Its", "Who", "What", "Where", "Which", "Some", "Monday", "Tuesday", "Wednesday",
+                   "Thursday", "Friday", "Saturday", "Sunday"}
 _SIGNED_URL = re.compile(
     r"https?://\S*?[?&](?:X-Amz-Signature|X-Goog-Signature|Signature|sig|se|token|access_token|id_token|code|"
     r"reset_password_token|reset_token|key|auth)=[^\s&]{6,}\S*"
@@ -231,8 +251,14 @@ def scan_text(text: str, cats: dict) -> list[tuple[int, int, str, str, str]]:
         for m in _PIN.finditer(text):
             add(m.start(1), m.end(1), "pin_or_code", MEDIUM, "pin-or-code")
     if cats.get("security_answers", True):
-        for m in _SECQ.finditer(text):
-            add(m.start(1), m.end(1), "security_answer", MEDIUM, "security-answer")
+        secq = [(m.start(1), m.end(1)) for m in _SECQ.finditer(text)]
+        for s_, e_ in secq:
+            add(s_, e_, "security_answer", MEDIUM, "security-answer")
+        for m in _SECQ_FACT.finditer(text):
+            if m.group(1).split()[0].split("-")[0] in _SECQ_FACT_STOP:
+                continue
+            if not any(a <= m.start(1) < b for a, b in secq):
+                add(m.start(1), m.end(1), "security_answer", MEDIUM, "security-answer")
     if cats.get("signed_urls", True):
         for m in _SIGNED_URL.finditer(text):
             add(m.start(), m.end(), "signed_url", MEDIUM, "signed-or-reset-url")
