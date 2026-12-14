@@ -68,3 +68,27 @@ listed in the report. Wall time is dominated by GLiNER (about 0.28 s per note on
 sweep. Both now log progress every 250 notes. A rerun could cut GLiNER time by skipping notes
 with no cue words, but that would weaken the "primary detector over everything" design, so it
 was left alone.
+
+## Re-run after P1 rebuild (Betterleaks + Entire), 2026-12-14
+
+Why: the patterns-only row above was measured with gitleaks. Same `bench/model_bench.py`, 5 seeds
+(fresh random canary values, so model rows move by a few catches), same models and settings, all
+local, $0, M1 Max.
+
+| config | hard canaries caught | benign notes flagged | s/run | missed (any seed) |
+|---|---|---|---|---|
+| patterns only (P1, Betterleaks + Entire) | 30/80 (38%) | 5/90 | 1.2 | alarm, apple id, backup codes, bank acct, bike lock, first pet, garage, lockbox, login, wifi |
+| + GLiNER | 54/80 (68%) | 15/90 | 20.2 | apple id, backup codes, first pet, garage, login, wifi |
+| + GLiNER + Qwen3-4B, masked judge (default) | 78/80 (98%) | 15/90 | 65.1 | first pet |
+| + GLiNER + Qwen3-4B, judge sees value | 78/80 (98%) | 5/90 | 57.6 | first pet |
+| + GLiNER + Phi-4-mini, masked | 72/80 (90%) | 10/90 | 45.4 | alarm, apple id, login |
+| + GLiNER + Phi-4-mini, judge sees value | 73/80 (91%) | 10/90 | 26.9 | apple id, login |
+
+**Result:** the patterns-only row is unchanged by the rebuild: 30/80 caught, 5/90 benign flagged
+(the one flagged note is "the secret to good bread is time"), same missed set. The model rows are
+within seed noise of 2026-12-09 (Qwen3-4B masked 95% to 98%, unmasked 96% to 98%, Phi-4-mini
+88-92% to 90-91%), and the benign flag counts are identical. The ranking and the verdict do not
+change. The s/run figures are 2-4x higher than before; the run shared the machine with other
+work, so treat timings as unreliable.
+
+Human verdict: pending Conner.
