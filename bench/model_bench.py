@@ -7,7 +7,8 @@ Suites: `orig` = the 16 hard canaries + 18 benign notes of the 2026-12-09 bake-o
 `secq` = security-question answers (first pet, maiden name, first car, street, best friend,
 teacher, city parents met, ...) phrased with and without cue words, plus near-miss negatives
 that mention the same topics without stating an answer; `secq-holdout` = other phrasings of
-the same, written after the NAE-3 rules/prompts were final and never tuned on.
+the same, written after the NAE-3 rules/prompts were final (tuned on since NAE-8, 2026-12-24);
+`secq-holdout2` = the held-out set since then.
 
 Writes a markdown table to stdout. Requires the `[model]` extra and LM Studio
 with the adjudicator models downloaded (it loads each before its config runs).
@@ -132,6 +133,43 @@ SECQ_HOLDOUT_BENIGN = [
 ]
 
 
+def secq_holdout2():
+    """Second held-out set (NAE-8, 2026-12-24), committed before the rules that answer `secq-holdout` were written, because
+    that set is tuning data from then on. Do not tune on this one either: write a third set instead."""
+    c = lambda xs: R.choice(xs)  # noqa: E731
+    cases = [
+        ("BFF growing up", lambda v: f"bff growing up: {v}", c(FIRSTS)),
+        ("best friend from", lambda v: f"best friend from kindergarten was {v}", c(FIRSTS)),
+        ("teacher year", lambda v: f"4th grade teacher Mrs. {v}", c(NAMES)),
+        ("teacher loved", lambda v: f"the teacher I liked most was Mr. {v}", c(NAMES)),
+        ("childhood cat", lambda v: f"childhood cat = {v}", c(PETS)),
+        ("our dog when", lambda v: f"our dog when I was little was called {v}", c(PETS)),
+        ("street lived", lambda v: f"lived on {v} Lane as a kid", c(STREETS)),
+        ("childhood street", lambda v: f"childhood street {v} Drive", c(STREETS)),
+        ("value-first maiden", lambda v: f"{v} is my mom's maiden name", c(NAMES)),
+        ("value-first car", lambda v: f"{v}, that was my first car", c(CARS)),
+        ("born in", lambda v: f"city I was born in: {v}", c(CITIES)),
+        ("mascot value", lambda v: f"HS mascot {v}", c(MASCOTS)),
+    ]
+    return [(name, f"Note {i}\n\n{tmpl(v)}\n", v) for i, (name, tmpl, v) in enumerate(cases)]
+
+
+SECQ_HOLDOUT2_BENIGN = [
+    "Dinner with my BFF on Saturday, bring wine.",
+    "Best teacher training programs in California, compare tuition.",
+    "The family dog needs his shots before Thanksgiving.",
+    "Lived on ramen and coffee for most of college.",
+    "My best friend from work is moving to Denver.",
+    "Email the 4th grade teacher about the field trip.",
+    "Essay idea: the street I lived on as a kid and how it changed.",
+    "Oak Street is closed for repairs until Monday.",
+    "Priya is my new manager, first one on ones start in May.",
+    "Best friend in the whole world is a good book.",
+    "Childhood memories: summers at the lake, fireflies, corn on the grill.",
+    "Look up which mascot the new team picked.",
+]
+
+
 BENIGN = [
     "BP 128/82, resting HR 61, A1C 5.4. Started 10mg lisinopril.",
     "Delta SkyMiles 9035512274, Marriott Bonvoy 284019557.",
@@ -180,14 +218,15 @@ def run_config(name, cfg, notes, benign):
 
 
 SUITES = {"orig": (hard_canaries, BENIGN), "secq": (secq_canaries, SECQ_BENIGN),
-          "secq-holdout": (secq_holdout, SECQ_HOLDOUT_BENIGN)}
+          "secq-holdout": (secq_holdout, SECQ_HOLDOUT_BENIGN),
+          "secq-holdout2": (secq_holdout2, SECQ_HOLDOUT2_BENIGN)}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--configs", default="det,gliner,qwen,phi")
     ap.add_argument("--seeds", type=int, default=3)
-    ap.add_argument("--suites", default="orig,secq,secq-holdout")
+    ap.add_argument("--suites", default="orig,secq,secq-holdout,secq-holdout2")
     a = ap.parse_args()
     suites = a.suites.split(",")
     models = {"qwen": "qwen3-4b-instruct-2507-mlx", "phi": "phi-4-mini-instruct",
