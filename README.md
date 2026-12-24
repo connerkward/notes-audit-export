@@ -32,6 +32,7 @@ version aborts the run instead of quietly skipping a layer.
 
 ```bash
 notes-audit-export inventory                    # dry run: counts, folders, sizes, ids. No bodies.
+notes-audit-export attachments                  # read-only attachment metadata inventory -> outbox JSON
 notes-audit-export run --mode audit-only        # full scan, masked report, nothing released
 notes-audit-export run                          # export-clean: redact, self-scan, release
 notes-audit-export run --fast                   # same, without the model layer (~25 s instead of ~30 min)

@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import config, pipeline
+from . import attachments, config, pipeline
 from .notestore import StoreAccessError
 from .scan import ScannerError, scan_tree
 
@@ -19,6 +19,10 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("inventory", help="dry run: counts, folders, sizes, ids; no bodies")
+    att = sub.add_parser("attachments", aliases=["attachment-inventory"],
+                         help="read-only attachment metadata inventory (no bodies or files exported)")
+    att.add_argument("--out", type=Path, help="output JSON path (default ~/.rich-notes-bridge/outbox/attachment-inventory-<date>.json)")
+    att.add_argument("--no-write", action="store_true", help="do not write the output JSON file")
     r = sub.add_parser("run", help="stage, audit, and (unless audit-only) release")
     r.add_argument("--mode", choices=["audit-only", "export-clean", "export-raw"], default="export-clean")
     r.add_argument("--resolve-high", choices=["redact", "exclude"],
@@ -54,6 +58,18 @@ def main(argv=None) -> int:
                 print(f"no audited run with findings.json under {q}", file=sys.stderr)
                 return 1
             serve(runs[-1].parent, show_all=a.all, open_browser=not a.no_open, port=a.port, tailscale=a.tailscale)
+            return 0
+        if a.cmd in ("attachments", "attachment-inventory"):
+            inv, written = attachments.run_inventory(cfg, out_path=a.out, write_out=not a.no_write)
+            if a.json:
+                out_payload = dict(inv)
+                if written is not None:
+                    out_payload["output_path"] = str(written)
+                print(json.dumps(out_payload, indent=2, ensure_ascii=False))
+            else:
+                print(attachments.format_summary(inv))
+                if written is not None:
+                    print(f"\nWritten to: {written}")
             return 0
         if a.cmd == "scan":
             fs = scan_tree(a.dir, cfg)

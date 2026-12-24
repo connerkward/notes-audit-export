@@ -9,9 +9,11 @@ copy, so this module can never write to the live Notes store.
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sqlite3
+import stat
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -390,3 +392,263 @@ def _attachment_markdown(db: sqlite3.Connection, ent: dict) -> dict[str, str]:
             (ent.get("ICInlineAttachment", -1),)):
         out.setdefault(ident, alt or "")
     return out
+
+
+_NON_FILE_UTIS = frozenset({"public.url", "com.apple.notes.table"})
+_DATALESS_FLAG = getattr(stat, "SF_DATALESS", 0)
+
+
+@dataclass
+class StoreAttachment:
+    pk: int
+    note_pk: int | None
+    note_id: str | None
+    identifier: str
+    type_uti: str
+    filename: str | None
+    extension: str
+    is_file: bool
+    bytes: int
+    db_bytes: int | None
+    disk_bytes: int | None
+    size_source: str          # "disk" | "db" | "fallback_pdf" | "fallback_image" | "none"
+    icloud_not_downloaded: bool
+    icloud_reason: str | None
+    encrypted: bool
+    marked_for_deletion: bool
+    parent_pk: int | None = None
+
+
+def _extension(filename: str | None, is_file: bool) -> str:
+    if not is_file:
+        return "(inline)"
+    if filename:
+        ext = Path(filename).suffix.lower()
+        if ext and len(ext) <= 12 and ext[1:].isalnum():
+            return ext
+    return "(none)"
+
+
+def _lstat_size(path: Path) -> tuple[int, bool] | None:
+    """Return (size_bytes, is_dataless) via lstat without opening or downloading the file."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    dataless = bool(_DATALESS_FLAG and (getattr(st, "st_flags", 0) & _DATALESS_FLAG))
+    if stat.S_ISDIR(st.st_mode):
+        total = 0
+        for dp, _, fns in os.walk(path):
+            for fn in fns:
+                try:
+                    fst = os.lstat(os.path.join(dp, fn))
+                except OSError:
+                    continue
+                if _DATALESS_FLAG and (getattr(fst, "st_flags", 0) & _DATALESS_FLAG):
+                    dataless = True
+                total += fst.st_size
+        return total, dataless
+    return st.st_size, dataless
+
+
+def _find_media_on_disk(
+    acct_dirs: list[Path],
+    mident: str | None,
+    mfname: str | None,
+    gen: str | None,
+) -> tuple[int | None, bool, str | None]:
+    """Locate a media attachment on disk using lstat only (never opens or materializes iCloud files)."""
+    if not mident:
+        return None, False, None
+    for ad in acct_dirs:
+        base = ad / "Media" / mident
+        cands: list[Path] = []
+        if gen and mfname:
+            cands.append(base / gen / mfname)
+        if mfname:
+            cands.append(base / mfname)
+        if gen and not mfname:
+            cands.append(base / gen / mident)
+            cands.append(base / gen)
+        for cand in cands:
+            res = _lstat_size(cand)
+            if res is not None:
+                sz, dataless = res
+                if dataless:
+                    return None, True, "dataless_file"
+                return sz, False, None
+            placeholder = cand.parent / f".{cand.name}.icloud"
+            if os.path.lexists(placeholder):
+                return None, True, "icloud_placeholder"
+    return None, False, None
+
+
+def _find_fallback_on_disk(
+    acct_dirs: list[Path],
+    ident: str,
+    pdf_gen: str | None,
+    img_gen: str | None,
+) -> tuple[int | None, str | None, str, bool, str | None]:
+    """Locate FallbackPDF/FallbackImage for Paper/Scan attachments via lstat only."""
+    for ad in acct_dirs:
+        if pdf_gen:
+            cand = ad / "FallbackPDFs" / ident / pdf_gen / "FallbackPDF.pdf"
+            res = _lstat_size(cand)
+            if res is not None:
+                sz, dataless = res
+                if dataless:
+                    return None, "FallbackPDF.pdf", "fallback_pdf", True, "dataless_file"
+                return sz, "FallbackPDF.pdf", "fallback_pdf", False, None
+            if os.path.lexists(cand.parent / ".FallbackPDF.pdf.icloud"):
+                return None, "FallbackPDF.pdf", "fallback_pdf", True, "icloud_placeholder"
+        if img_gen:
+            cand = ad / "FallbackImages" / ident / img_gen / "FallbackImage.png"
+            res = _lstat_size(cand)
+            if res is not None:
+                sz, dataless = res
+                if dataless:
+                    return None, "FallbackImage.png", "fallback_image", True, "dataless_file"
+                return sz, "FallbackImage.png", "fallback_image", False, None
+            if os.path.lexists(cand.parent / ".FallbackImage.png.icloud"):
+                return None, "FallbackImage.png", "fallback_image", True, "icloud_placeholder"
+    return None, None, "none", False, None
+
+
+def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAINER) -> list[StoreAttachment]:
+    """Read aggregate attachment metadata from NoteStore.sqlite without reading note bodies or file contents."""
+    db = _connect(db_path)
+    try:
+        store_uuid = db.execute("select z_uuid from z_metadata").fetchone()[0]
+        ent = dict(db.execute("select z_name, z_ent from z_primarykey"))
+        acct_dirs: list[Path] = []
+        if notes_container is not None:
+            accts_root = notes_container / "Accounts"
+            if accts_root.is_dir():
+                acct_dirs = [d for d in accts_root.iterdir() if d.is_dir()]
+
+        cols = {r[1].lower() for r in db.execute("pragma table_info(ziccloudsyncingobject)")}
+        sel_pdf_gen = "a.zfallbackpdfgeneration" if "zfallbackpdfgeneration" in cols else "null"
+        sel_img_gen = "a.zfallbackimagegeneration" if "zfallbackimagegeneration" in cols else "null"
+        sel_m_gen1 = "m.zgeneration1" if "zgeneration1" in cols else "null"
+        sel_m_gen = "m.zgeneration" if "zgeneration" in cols else "null"
+        sel_a_fetch1 = "coalesce(a.zneedsinitialfetchfromcloud, 0)" if "zneedsinitialfetchfromcloud" in cols else "0"
+        sel_a_fetch2 = "coalesce(a.zneedstobefetchedfromcloud, 0)" if "zneedstobefetchedfromcloud" in cols else "0"
+        sel_m_fetch1 = "coalesce(m.zneedsinitialfetchfromcloud, 0)" if "zneedsinitialfetchfromcloud" in cols else "0"
+        sel_m_fetch2 = "coalesce(m.zneedstobefetchedfromcloud, 0)" if "zneedstobefetchedfromcloud" in cols else "0"
+
+        q = f"""
+            select a.z_pk, a.znote, a.zidentifier, a.ztypeuti, a.zfilesize, a.ztitle,
+                   a.zparentattachment, coalesce(a.zmarkedfordeletion, 0), a.zcryptotag is not null,
+                   {sel_a_fetch1}, {sel_a_fetch2}, {sel_pdf_gen}, {sel_img_gen},
+                   m.z_pk, m.zidentifier, m.zfilename, m.zfilesize,
+                   {sel_m_gen1}, {sel_m_gen}, {sel_m_fetch1}, {sel_m_fetch2},
+                   m.zcryptotag is not null, coalesce(m.zmarkedfordeletion, 0)
+            from ziccloudsyncingobject a
+            left join ziccloudsyncingobject m on a.zmedia = m.z_pk
+            where a.z_ent = ?
+            order by a.z_pk
+        """
+        out: list[StoreAttachment] = []
+        for row in db.execute(q, (ent["ICAttachment"],)):
+            (apk, npk, ident, uti, a_fsize, atitle, parent_pk, a_mdel, a_crypt,
+             a_f1, a_f2, pdf_gen, img_gen,
+             mpk, mident, mfname, m_fsize, m_gen1, m_gen, m_f1, m_f2, m_crypt, m_mdel) = row
+
+            uti = uti or "unknown"
+            ident = ident or ""
+            raw_db_sz = a_fsize if (a_fsize is not None and a_fsize > 0) else (
+                m_fsize if (m_fsize is not None and m_fsize > 0) else None
+            )
+            has_media = mpk is not None
+            has_fallback = bool(pdf_gen or img_gen)
+            is_file = (uti not in _NON_FILE_UTIS) and (
+                has_media or has_fallback or raw_db_sz is not None or uti.startswith("com.apple.paper")
+            )
+
+            disk_bytes: int | None = None
+            size_source = "none"
+            icloud_not_downloaded = False
+            icloud_reason: str | None = None
+            filename = mfname or (atitle if is_file and atitle else None)
+
+            db_needs_fetch = bool(a_f1 or a_f2 or m_f1 or m_f2)
+
+            if is_file and has_media:
+                if acct_dirs:
+                    disk_bytes, icloud_hit, reason = _find_media_on_disk(
+                        acct_dirs, mident, mfname, m_gen1 or m_gen
+                    )
+                    if icloud_hit:
+                        icloud_not_downloaded = True
+                        icloud_reason = reason
+                    elif disk_bytes is None and not db_needs_fetch:
+                        icloud_not_downloaded = True
+                        icloud_reason = "missing_on_disk"
+                if db_needs_fetch:
+                    icloud_not_downloaded = True
+                    icloud_reason = "db_needs_fetch"
+                    disk_bytes = None
+            elif is_file and has_fallback:
+                if acct_dirs:
+                    disk_bytes, fb_name, fb_src, icloud_hit, reason = _find_fallback_on_disk(
+                        acct_dirs, ident, pdf_gen, img_gen
+                    )
+                    if fb_name:
+                        ext_suffix = Path(fb_name).suffix
+                        if not filename:
+                            filename = fb_name
+                        elif ext_suffix and not filename.lower().endswith(ext_suffix.lower()):
+                            filename = f"{filename}{ext_suffix}"
+                    if fb_src != "none":
+                        size_source = fb_src
+                    if icloud_hit:
+                        icloud_not_downloaded = True
+                        icloud_reason = reason
+                    elif disk_bytes is None and not db_needs_fetch:
+                        icloud_not_downloaded = True
+                        icloud_reason = "missing_on_disk"
+                if db_needs_fetch:
+                    icloud_not_downloaded = True
+                    icloud_reason = "db_needs_fetch"
+                    disk_bytes = None
+                if not filename and pdf_gen:
+                    filename = "FallbackPDF.pdf"
+                elif not filename and img_gen:
+                    filename = "FallbackImage.png"
+            elif is_file and db_needs_fetch:
+                icloud_not_downloaded = True
+                icloud_reason = "db_needs_fetch"
+
+            if disk_bytes is not None:
+                eff_bytes = disk_bytes
+                if size_source == "none":
+                    size_source = "disk"
+            elif raw_db_sz is not None:
+                eff_bytes = raw_db_sz
+                size_source = "db"
+            else:
+                eff_bytes = 0
+
+            note_id = f"x-coredata://{store_uuid}/ICNote/p{npk}" if npk is not None else None
+            out.append(StoreAttachment(
+                pk=apk,
+                note_pk=npk,
+                note_id=note_id,
+                identifier=ident,
+                type_uti=uti,
+                filename=filename,
+                extension=_extension(filename, is_file),
+                is_file=is_file,
+                bytes=eff_bytes,
+                db_bytes=raw_db_sz,
+                disk_bytes=disk_bytes,
+                size_source=size_source,
+                icloud_not_downloaded=icloud_not_downloaded,
+                icloud_reason=icloud_reason,
+                encrypted=bool(a_crypt or m_crypt),
+                marked_for_deletion=bool(a_mdel or m_mdel),
+                parent_pk=parent_pk,
+            ))
+        return out
+    finally:
+        db.close()
