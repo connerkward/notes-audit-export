@@ -58,6 +58,11 @@ _TOPIC_ONLY = re.compile(
     rf"(?i)(?:(?:my|our|the|his|her|mom'?s|mother'?s|dad'?s|father'?s)\s+)*(?:{SECQ_TOPICS}|maiden|first \w+"
     r"|(?:pet|middle|maiden|nick)\s*name|best friend|teacher|mascot|street|hometown|security answer)")
 
+# nor is a time: "my parents met in the seventies"
+_WHEN_ONLY = re.compile(
+    r"(?i)(?:in\s+)?(?:the\s+)?(?:(?:early|mid|late)[ -]+)?(?:(?:19|20)?\d0'?s|'\d0s"
+    r"|(?:twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties))")
+
 _FM = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
@@ -382,7 +387,8 @@ def run_layer(texts: dict[str, str], findings: list[Finding], cfg: dict, log=pri
                     continue
                 for item in llm.sweep(chunk):
                     val = (item.get("value") or "").strip()
-                    if len(val) < 3 or val.lower() in _LABEL_WORDS or _TOPIC_ONLY.fullmatch(val):
+                    if len(val) < 3 or val.lower() in _LABEL_WORDS or _TOPIC_ONLY.fullmatch(val) \
+                            or _WHEN_ONLY.fullmatch(val):
                         continue
                     # whole-token matches only: a short value must not be cut out of a longer number/word
                     for mm in re.finditer(r"(?<![\w])" + re.escape(val) + r"(?![\w])", chunk):

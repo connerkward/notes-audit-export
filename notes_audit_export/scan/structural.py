@@ -129,13 +129,19 @@ _PIN = re.compile(
     r"(?i)\b(?:pin|passcode|door code|gate code|alarm code|safe code|lock code|garage code|lockbox|key ?box"
     r"|combination|combo|entry code|access code|keypad code|code to the [\w ]{1,20}?)\b"
     r"(?:\s*(?:#|no\.?|number|code))?\s*(?:[:=\-]|is)?\s*(\d[\d\- ]{2,10}\d|\d{3,})\b")
+# When or where a security-question fact was true: "BFF in 3rd grade", "best teacher I ever had", "family dog growing up".
+_SECQ_WHEN = (r"(?:growing up|as a (?:kid|child)|when (?:I|we) (?:was|were) (?:a kid|little|small|young)|I(?:'ve)? ever had"
+              r"|(?:in|from) (?:(?:\d(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth) grade|kindergarten|preschool"
+              r"|(?:grade|elementary|primary|middle|high) school))")
 # Security-question topics. Shared by the two _SECQ rules and by the model layer's sweep cues.
 SECQ_TOPICS = (
     r"security (?:question|answer)s?|secret (?:question|answer)s?|recovery questions?|sec\.? (?:q|answer)s?"
-    r"|secret q|(?:mother|mom|mum)'?s maiden name|maiden name"
+    r"|secret q|(?:mother|mom|mum)'?s maiden(?: name)?|maiden name"
     r"|first (?:pet|dog|cat|car|school|street|concert)(?:'?s name)?"
-    r"|street (?:I|you|we) grew up on|street you grew up|grew up on"
-    r"|childhood (?:best friend|nickname|hero|street|pet|home town|hometown)|best friend (?:growing up|as a kid)"
+    r"|street (?:I|you|we) (?:grew up|lived) on(?: as a (?:kid|child))?|street you grew up|grew up on"
+    r"|childhood (?:best friend|nickname|hero|street|pet|home town|hometown)|(?:best friend|bff) " + _SECQ_WHEN +
+    r"|(?:childhood|family) (?:dog|cat|pet)"
+    r"|best teacher " + _SECQ_WHEN +
     r"|favou?rite (?:teacher|childhood \w+)|city (?:where )?(?:my |your |our )?parents met(?: in| at)?|parents met in"
     r"|city (?:you were|were you|I was) born|(?:high|elementary|middle|grade) school mascot"
     r"|(?:father|dad)'?s middle name"
@@ -147,9 +153,14 @@ _SECQ = re.compile(
 # "favorite teacher was Mrs. X"): only a capitalised name right after the topic, so prose that merely
 # mentions the topic ("my first car was a nightmare", "lunch with my childhood best friend") is not hit.
 _SECQ_FACT = re.compile(
-    rf"(?i:\b(?:{SECQ_TOPICS}))\b(?:'s)?(?:\s+(?i:was|is|were|=))?"
+    rf"(?i:\b(?:{SECQ_TOPICS}))\b(?:'s)?(?:\s+(?i:{_SECQ_WHEN}))?(?:\s+(?i:was|is|were|=))?"
     r"\s+(?:(?i:a|an|the|Mr\.?|Mrs\.?|Ms\.?|Miss|Dr\.?|Coach)\s+)?"
     r"([A-Z][\w'’-]{2,}(?:[ -][A-Z][\w'’-]+){0,2})")
+# The answer first ("X was my first pet's name"): only topics whose answer is a name.
+_SECQ_VALUE_FIRST = re.compile(
+    r"\b([A-Z][\w'’-]{2,}(?:[ -][A-Z][\w'’-]+){0,2})\s+(?i:was|is)\s+(?i:my|our)\s+"
+    r"(?i:first (?:pet|dog|cat|car|school|street)|childhood (?:best friend|nickname|street|pet|dog|cat)"
+    r"|(?:mother|mom|mum)'?s maiden|favou?rite teacher)\b")
 _SECQ_FACT_STOP = {"The", "And", "But", "When", "Then", "This", "That", "Not", "Was", "She", "His", "Her", "They",
                    "Our", "Its", "Who", "What", "Where", "Which", "Some", "Monday", "Tuesday", "Wednesday",
                    "Thursday", "Friday", "Saturday", "Sunday"}
@@ -254,7 +265,7 @@ def scan_text(text: str, cats: dict) -> list[tuple[int, int, str, str, str]]:
         secq = [(m.start(1), m.end(1)) for m in _SECQ.finditer(text)]
         for s_, e_ in secq:
             add(s_, e_, "security_answer", MEDIUM, "security-answer")
-        for m in _SECQ_FACT.finditer(text):
+        for m in (*_SECQ_FACT.finditer(text), *_SECQ_VALUE_FIRST.finditer(text)):
             if m.group(1).split()[0].split("-")[0] in _SECQ_FACT_STOP:
                 continue
             if not any(a <= m.start(1) < b for a, b in secq):

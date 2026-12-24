@@ -123,6 +123,13 @@ class ModelLayer(unittest.TestCase):
         kept, _, _ = model.run_layer({"a.md": text}, [], self.cfg, log=lambda m: None)
         self.assertEqual([text[f.start:f.end] for f in kept], ["Quillfeather"])
 
+    def test_sweep_drops_a_decade_keeps_a_city(self):
+        self._use(FakeLLM("secret", [{"value": "the seventies", "kind": "security answer"},
+                                     {"value": "Blyxford", "kind": "security answer"}]))
+        text = "x\n\nmy parents met in the seventies, over in Blyxford\n"
+        kept, _, _ = model.run_layer({"a.md": text}, [], self.cfg, log=lambda m: None)
+        self.assertEqual([text[f.start:f.end] for f in kept], ["Blyxford"])
+
     def test_security_answers_get_their_own_judge_prompt(self):
         seen = []
         llm = self._orig(dict(self.cfg, model={**self.cfg["model"], "adjudicator": "x"}))

@@ -63,3 +63,5 @@ untuned on purpose.
 
 **Real corpus:** not rerun here. The fact rule only fires on a capitalised name right after a
 security-question topic, and its hits go to the security-answer judge, which can dismiss them.
+
+**Follow-up:** the pattern rules for these misses: [2026-12-24](2026-12-24-security-answers-2.md).

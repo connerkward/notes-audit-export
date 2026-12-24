@@ -10,6 +10,8 @@ that mention the same topics without stating an answer; `secq-holdout` = other p
 the same, written after the NAE-3 rules/prompts were final (tuned on since NAE-8, 2026-12-24);
 `secq-holdout2` = the held-out set since then.
 
+Config `rules` = our own pattern rules alone: needs no external scanner and no model, so it runs anywhere.
+
 Writes a markdown table to stdout. Requires the `[model]` extra and LM Studio
 with the adjudicator models downloaded (it loads each before its config runs).
 """
@@ -24,7 +26,8 @@ import time
 from pathlib import Path
 
 from notes_audit_export import config, model
-from notes_audit_export.scan import scan_tree
+from notes_audit_export.scan import _mk, scan_tree
+from notes_audit_export.scan.structural import scan_text
 
 R = random.SystemRandom()
 LMS = str(Path.home() / ".lmstudio/bin/lms")
@@ -207,9 +210,13 @@ def run_config(name, cfg, notes, benign):
     for rel, t in texts.items():
         (tmp / rel).write_text(t)
     t0 = time.time()
-    findings = scan_tree(tmp, cfg)
+    if name == "rules":
+        findings = [_mk(rel, t, a, b, kind, sev, rule) for rel, t in texts.items()
+                    for a, b, kind, sev, rule in scan_text(t, cfg["categories"])]
+    else:
+        findings = scan_tree(tmp, cfg)
     stats = {}
-    if name != "det":
+    if name not in ("det", "rules"):
         findings, _, stats = model.run_layer(texts, findings, cfg, log=lambda m: None)
     secs = time.time() - t0
     caught = [n for i, (n, body, v) in enumerate(notes) if _covered(findings, f"c{i}.md", body, v)]
@@ -234,7 +241,7 @@ def main():
     rows = []
     for name in a.configs.split(","):
         cfg = config.load(Path("/nonexistent"))
-        cfg["model"].update(gliner=name != "det", adjudicator=models.get(name, ""), sweep=name in models,
+        cfg["model"].update(gliner=name not in ("det", "rules"), adjudicator=models.get(name, ""), sweep=name in models,
                             judge_masked=not name.endswith("unmasked"))
         if name in models:
             subprocess.run([LMS, "unload", "--all"], capture_output=True)

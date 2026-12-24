@@ -56,6 +56,13 @@ class SecurityAnswers(unittest.TestCase):
         ("high school mascot was the Gryphlets", "Gryphlets"),
         ("Bank secret q - first car? Zephyrmobile", "Zephyrmobile"),
         ("Mother's maiden name? Ostrowicz", "Ostrowicz"),
+        ("BFF in 3rd grade was Thaddeus", "Thaddeus"),
+        ("best friend from kindergarten: Thaddeus", "Thaddeus"),
+        ("best teacher I ever had: Mr. Quenby", "Quenby"),
+        ("family dog growing up was Quillfeather (bank uses this)", "Quillfeather"),
+        ("the street I lived on as a kid - Vexmoor Ave", "Vexmoor Ave"),
+        ("mother's maiden: Ostrowicz", "Ostrowicz"),
+        ("Quillfeather was my first pet's name, a beagle", "Quillfeather"),
     ]
     NEG = [
         "Set up security questions for the new bank account this weekend.",
@@ -67,6 +74,10 @@ class SecurityAnswers(unittest.TestCase):
         "Write a thank-you card to my favorite teacher from middle school.",
         "My parents met in college, at a dorm party.",
         "Lunch with my childhood best friend The day after.",
+        "Dinner with my BFF Thaddeus on Saturday.",
+        "Best teacher training programs in California.",
+        "The family dog needs his shots.",
+        "That was my first car, a nightmare.",
     ]
 
     def _secq(self, line):
