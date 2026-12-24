@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+attachments = ["pyobjc-framework-Vision; sys_platform == 'darwin'", "pyobjc-framework-Quartz; sys_platform == 'darwin'"]
 model = ["gliner==0.2.30", "onnxruntime>=1.20"]
 
 [project.scripts]

@@ -110,6 +110,10 @@ _PROSE_STOP = {
     "it", "my", "your", "his", "her", "their", "our", "this", "that", "what", "now", "still", "also", "just",
     "being", "going", "very", "so", "probably", "maybe", "always", "never", "only", "usually", "somewhere",
 }
+# Text read from attachments sits under this heading at the end of a note. There a label and its value are often on two lines
+# (a screenshot of a login form), which in typed notes is mostly prose.
+ATTACHMENT_HEADING = "## Text read from attachments (by machine, can contain mistakes)"
+_LABEL_NEXT = re.compile(rf"(?im)^[^\S\n]*(?:[\w-]+[^\S\n]+)?(?:{_KW})[^\S\n]*:?[^\S\n]*\n+[^\S\n]*(\S{{4,}})[^\S\n]*$")
 _ASSIGN_STOP = {"", "none", "n/a", "na", "tbd", "todo", "?", "-", "same", "see above", "see below", "required",
                 "optional", "unknown", "forgot", "forgotten", "reset"}
 
@@ -226,6 +230,10 @@ def scan_text(text: str, cats: dict) -> list[tuple[int, int, str, str, str]]:
         val = m.group(1).rstrip(".,;!?)\"'”")
         if val.lower() not in _ADJ_STOP and val.lower() not in _PROSE_STOP and len(val) >= 3:
             add(m.start(1), m.start(1) + len(val), "password", MEDIUM, "keyword-adjacent")
+    at = text.find(ATTACHMENT_HEADING)
+    for m in _LABEL_NEXT.finditer(text, at) if at >= 0 else ():
+        if m.group(1).lower().strip(".,;!?") not in _ADJ_STOP | _PROSE_STOP:
+            add(m.start(1), m.end(1), "password", MEDIUM, "label-above-value")
     for m in _PWM_HEADER.finditer(text):
         g = m.group()
         if "," in g and not g.lstrip().startswith(("<", "\"")):

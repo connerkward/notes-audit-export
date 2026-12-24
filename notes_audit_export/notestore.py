@@ -417,6 +417,7 @@ class StoreAttachment:
     encrypted: bool
     marked_for_deletion: bool
     parent_pk: int | None = None
+    path: Path | None = field(default=None, repr=False)   # the local file; None when it is not on this Mac
 
 
 def _extension(filename: str | None, is_file: bool) -> str:
@@ -456,10 +457,10 @@ def _find_media_on_disk(
     mident: str | None,
     mfname: str | None,
     gen: str | None,
-) -> tuple[int | None, bool, str | None]:
+) -> tuple[int | None, bool, str | None, Path | None]:
     """Locate a media attachment on disk using lstat only (never opens or materializes iCloud files)."""
     if not mident:
-        return None, False, None
+        return None, False, None, None
     for ad in acct_dirs:
         base = ad / "Media" / mident
         cands: list[Path] = []
@@ -475,12 +476,12 @@ def _find_media_on_disk(
             if res is not None:
                 sz, dataless = res
                 if dataless:
-                    return None, True, "dataless_file"
-                return sz, False, None
+                    return None, True, "dataless_file", None
+                return sz, False, None, cand
             placeholder = cand.parent / f".{cand.name}.icloud"
             if os.path.lexists(placeholder):
-                return None, True, "icloud_placeholder"
-    return None, False, None
+                return None, True, "icloud_placeholder", None
+    return None, False, None, None
 
 
 def _find_fallback_on_disk(
@@ -488,7 +489,7 @@ def _find_fallback_on_disk(
     ident: str,
     pdf_gen: str | None,
     img_gen: str | None,
-) -> tuple[int | None, str | None, str, bool, str | None]:
+) -> tuple[int | None, str | None, str, bool, str | None, Path | None]:
     """Locate FallbackPDF/FallbackImage for Paper/Scan attachments via lstat only."""
     for ad in acct_dirs:
         if pdf_gen:
@@ -497,21 +498,21 @@ def _find_fallback_on_disk(
             if res is not None:
                 sz, dataless = res
                 if dataless:
-                    return None, "FallbackPDF.pdf", "fallback_pdf", True, "dataless_file"
-                return sz, "FallbackPDF.pdf", "fallback_pdf", False, None
+                    return None, "FallbackPDF.pdf", "fallback_pdf", True, "dataless_file", None
+                return sz, "FallbackPDF.pdf", "fallback_pdf", False, None, cand
             if os.path.lexists(cand.parent / ".FallbackPDF.pdf.icloud"):
-                return None, "FallbackPDF.pdf", "fallback_pdf", True, "icloud_placeholder"
+                return None, "FallbackPDF.pdf", "fallback_pdf", True, "icloud_placeholder", None
         if img_gen:
             cand = ad / "FallbackImages" / ident / img_gen / "FallbackImage.png"
             res = _lstat_size(cand)
             if res is not None:
                 sz, dataless = res
                 if dataless:
-                    return None, "FallbackImage.png", "fallback_image", True, "dataless_file"
-                return sz, "FallbackImage.png", "fallback_image", False, None
+                    return None, "FallbackImage.png", "fallback_image", True, "dataless_file", None
+                return sz, "FallbackImage.png", "fallback_image", False, None, cand
             if os.path.lexists(cand.parent / ".FallbackImage.png.icloud"):
-                return None, "FallbackImage.png", "fallback_image", True, "icloud_placeholder"
-    return None, None, "none", False, None
+                return None, "FallbackImage.png", "fallback_image", True, "icloud_placeholder", None
+    return None, None, "none", False, None, None
 
 
 def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAINER) -> list[StoreAttachment]:
@@ -566,6 +567,7 @@ def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAIN
             )
 
             disk_bytes: int | None = None
+            path: Path | None = None
             size_source = "none"
             icloud_not_downloaded = False
             icloud_reason: str | None = None
@@ -575,7 +577,7 @@ def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAIN
 
             if is_file and has_media:
                 if acct_dirs:
-                    disk_bytes, icloud_hit, reason = _find_media_on_disk(
+                    disk_bytes, icloud_hit, reason, path = _find_media_on_disk(
                         acct_dirs, mident, mfname, m_gen1 or m_gen
                     )
                     if icloud_hit:
@@ -590,7 +592,7 @@ def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAIN
                     disk_bytes = None
             elif is_file and has_fallback:
                 if acct_dirs:
-                    disk_bytes, fb_name, fb_src, icloud_hit, reason = _find_fallback_on_disk(
+                    disk_bytes, fb_name, fb_src, icloud_hit, reason, path = _find_fallback_on_disk(
                         acct_dirs, ident, pdf_gen, img_gen
                     )
                     if fb_name:
@@ -648,6 +650,7 @@ def read_attachments(db_path: Path, notes_container: Path | None = NOTES_CONTAIN
                 encrypted=bool(a_crypt or m_crypt),
                 marked_for_deletion=bool(a_mdel or m_mdel),
                 parent_pk=parent_pk,
+                path=None if icloud_not_downloaded else path,
             ))
         return out
     finally:

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import attachments, config, pipeline
+from .extract import ExtractError
 from .notestore import StoreAccessError
 from .scan import ScannerError, scan_tree
 
@@ -32,6 +33,9 @@ def main(argv=None) -> int:
                    help="skip the model layer but re-apply its results from an earlier run (unchanged notes only)")
     r.add_argument("--fast", "--no-model", dest="no_model", action="store_true",
                    help="skip the local-model layer: ~25 s instead of ~30 min (logged; use for quick checks)")
+    r.add_argument("--attachments", action="store_true",
+                   help="also read text and QR codes in images and PDFs, on this machine, and audit them with their note")
+    r.add_argument("--encrypt-to", metavar="AGE1...", help="release only <run-id>.tar.age for this age public key")
     v = sub.add_parser("review", help="local page to decide held findings (127.0.0.1 only)")
     v.add_argument("--run", help="run id (default: latest audited run in quarantine)")
     v.add_argument("--all", action="store_true", help="show every finding, not only held ones")
@@ -48,6 +52,10 @@ def main(argv=None) -> int:
         cfg["paths"]["quarantine"] = a.quarantine.expanduser()
     if a.release:
         cfg["paths"]["release"] = a.release.expanduser()
+    if getattr(a, "encrypt_to", None):
+        cfg["output"]["encrypt_to"] = a.encrypt_to
+    if a.cmd == "run" and a.attachments:
+        cfg["attachments"]["text"] = True
 
     try:
         if a.cmd == "review":
@@ -85,13 +93,16 @@ def main(argv=None) -> int:
     except ScannerError as e:
         print(f"ABORT (scanner): {e}", file=sys.stderr)
         return 3
+    except ExtractError as e:
+        print(f"ABORT (attachments or archive): {e}", file=sys.stderr)
+        return 5
     except StoreAccessError as e:
         print(f"ABORT (notes store): {e}", file=sys.stderr)
         return 4
 
     out = {"run_id": res.run_id, "mode": res.mode, "status": res.status, "counts": res.counts,
            "quarantine_dir": str(res.quarantine_dir), "release_dir": str(res.release_dir) if res.release_dir else None,
-           "message": res.message, "notice": pipeline.ATTACHMENT_NOTICE}
+           "message": res.message, "notice": res.notice}
     if a.json:
         print(json.dumps(out))
     else:

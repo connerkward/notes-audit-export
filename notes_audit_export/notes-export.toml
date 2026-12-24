@@ -18,6 +18,17 @@ folders = []                 # top-level or full folder paths, e.g. ["Work/HR"]
 [include]
 folders = []                 # empty = every folder; otherwise only these
 
+[attachments]
+# true: read the text and QR codes in image and PDF attachments (on this Mac) and add them to the end of their note, where the
+# whole audit covers them. When anything is found in one attachment, all of its text is withheld: a misread secret may be only
+# half recognised. The files themselves are never exported. Same as `run --attachments`.
+text = false
+
+[output]
+# age public key ("age1..."). When set, the clean export is released only as <run-id>.tar.age, readable with the matching
+# private key; no plain copy lands in the release folder. Same as `run --encrypt-to`.
+encrypt_to = ""
+
 # Credential categories that are always blocked are not listed here (passwords,
 # keys, tokens, private keys, TOTP, seed phrases, password-manager exports,
 # credentialed URLs, cookies). These are the toggleable ones:

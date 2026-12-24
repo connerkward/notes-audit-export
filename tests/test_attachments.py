@@ -192,6 +192,12 @@ class AttachmentInventoryTests(unittest.TestCase):
         decisions = inventory.decide(notes, flags, self.cfg)
         inv = attachments.build_inventory(decisions, atts)
 
+        # the local file, for the text reader; none for what is only in iCloud
+        path = {a.pk: a.path for a in atts}
+        self.assertEqual(path[201], fb_pdf)
+        self.assertEqual(path[200].name, "Call Recording.m4a")
+        self.assertEqual([path[k] for k in (202, 203, 204, 205, 206)], [None] * 5)
+
         # Notes cross-check
         self.assertEqual(inv["notes_crosscheck"]["total_in_store"], 4)
         self.assertEqual(inv["notes_crosscheck"]["eligible"], 3)

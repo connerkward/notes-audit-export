@@ -11,8 +11,8 @@ It works on its own at the terminal, and it is the engine behind the
 `export_all` op. The bridge only triggers this CLI, so the two never drift apart.
 
 Built from a private design spec in phases. P0 to P2 are built here, with the deterministic
-layer on off-the-shelf engines (Betterleaks, Entire's redaction pipeline, detect-secrets). P3 (attachments) is not started:
-every export says so in a `notice`.
+layer on off-the-shelf engines (Betterleaks, Entire's redaction pipeline, detect-secrets). Attachment files are never exported;
+their text can be read and audited too (`--attachments`, off by default). Every export says which in a `notice`.
 
 MIT licensed.
 
@@ -22,7 +22,7 @@ MIT licensed.
 brew install betterleaks go              # Betterleaks pinned 1.10.1
 uv tool install detect-secrets==1.5.0    # pinned 1.5.0
 (cd tools/entire-redact && go build)     # Entire's redaction pipeline, pinned entireio/cli v0.13.6
-uv tool install -e '.[model]'            # the model extra is for the local-model layer
+uv tool install -e '.[model,attachments]'   # model: local-model layer; attachments: text in images and PDFs
 ```
 
 Python 3.11+, stdlib only. Scanner versions are pinned in the config. A missing or different
@@ -37,6 +37,8 @@ notes-audit-export run --mode audit-only        # full scan, masked report, noth
 notes-audit-export run                          # export-clean: redact, self-scan, release
 notes-audit-export run --fast                   # same, without the model layer (~25 s instead of ~30 min)
 notes-audit-export run --reuse-model <run-id>   # skip the model layer, re-apply its results from that run (unchanged notes only)
+notes-audit-export run --attachments            # also read text and QR codes in images and PDFs (see Attachments)
+notes-audit-export run --encrypt-to age1...     # release only <run-id>.tar.age, for the holder of that key
 notes-audit-export review                       # local page to decide held findings (127.0.0.1 only)
 notes-audit-export review --tailscale           # same, on this Mac's Tailscale address only (phone; not the LAN)
 notes-audit-export scan <dir>                   # run the scanner stack over any directory
@@ -95,6 +97,22 @@ in bulk and is an independent second opinion.
 **Permission:** the process that launches the tool needs Full Disk Access to read
 `~/Library/Group Containers/group.com.apple.notes`. Terminal normally has it. A launchd job's
 Python normally does not, and the tool then aborts with exit 4 and a clear message.
+
+## Attachments
+
+`run --attachments`, or `[attachments] text = true`. Reads the text and QR codes in image and PDF attachments on this machine
+and puts them at the end of their note, before the scan, so the gate, redaction and re-scan cover them.
+
+- **Reader:** Apple's Vision on a Mac (`uv tool install -e '.[attachments]'`); elsewhere `tesseract`, `pdftotext`, `pdftoppm` and
+  `zbarimg`. With neither, the run aborts (exit 5).
+- **One finding withholds all text of that attachment.** Machine reading can split or garble a secret, and a detector then sees
+  only part of it. A label above its value ("Password", next line the value) also counts as a finding there.
+- **Never opened:** attachments of excluded or locked notes, and files that are only in iCloud (opening would download them).
+  Files it could not read are counted in the notice; their text is simply not in the export.
+- **Limit:** a secret misread so badly that no rule knows it can get through as garbled text. That is why it is off by default.
+
+`run --encrypt-to` (or `[output] encrypt_to`) needs the `age` program. The archive is made only after the re-scan is clean, and
+uses a public key, so the tool never handles a secret. The quarantine folder still holds the plain staged notes, as always.
 
 ## Tests
 

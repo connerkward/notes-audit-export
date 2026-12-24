@@ -12,19 +12,25 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tarfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import inventory, notestore, report
+from . import extract, inventory, notestore, report
 from .scan import Finding, scan_tree
-from .scan.structural import HIGH, short_hash
+from .scan.structural import ATTACHMENT_HEADING, HIGH, MEDIUM, short_hash
 
 RAW_CONFIRM = "I understand this exports secrets"
 # Conner 2026-12-09 (Q10 A): text-only v1 is fine as long as whoever consumes the export knows it.
 ATTACHMENT_NOTICE = ("Attachments (images, PDFs, scans, drawings, files) are NOT exported and NOT scanned: each appears "
                      "only as an [attachment: name] placeholder. Text inside images (OCR) and QR codes is not covered.")
+ATTACHMENT_TEXT_NOTICE = (
+    "Attachment files are NOT exported; each appears as an [attachment: name] placeholder. Text and QR codes read from {with_text} "
+    "images and PDFs are at the end of their notes, scanned like the rest; machine reading can miss or misread text. No text in "
+    "{no_text}; not read: {not_read} (not on this Mac, locked, broken, or another file type).")
 _FM_END = re.compile(r"\A---\n.*?\n---\n", re.S)
 
 
@@ -37,6 +43,7 @@ class RunResult:
     release_dir: Path | None = None
     counts: dict = field(default_factory=dict)
     message: str = ""
+    notice: str = ATTACHMENT_NOTICE
 
 
 def new_run_id() -> str:
@@ -84,28 +91,50 @@ def _log(cfg: dict, line: str) -> str:
 # ------------------------------------------------------------------ steps 0-1
 
 
-def collect(cfg: dict, qdir: Path, with_bodies: bool, notes=None, flags=None):
-    """Inventory. `notes`/`flags` may be injected (tests); otherwise read live."""
+def collect(cfg: dict, qdir: Path, with_bodies: bool, notes=None, flags=None, attachments=None):
+    """Inventory. `notes`/`flags`/`attachments` may be injected (tests); otherwise read live."""
     if notes is None:
         db = notestore.snapshot(_private_dir(qdir / "store"))
         notes = notestore.read_notes(db, with_bodies=with_bodies)
+        if with_bodies and cfg["attachments"]["text"] and attachments is None:
+            attachments = notestore.read_attachments(db)
     if flags is None:
         flags = inventory.scripting_flags()
     decisions = inventory.decide(notes, flags, cfg)
     man = inventory.manifest(decisions)
     (qdir / "manifest.json").write_text(json.dumps(man, indent=1))
-    return [d.note for d in decisions if d.eligible], man
+    return [d.note for d in decisions if d.eligible], man, attachments or []
 
 
-def stage(notes, qdir: Path) -> dict[str, notestore.StoreNote]:
+def stage(notes, qdir: Path, extra: dict | None = None) -> tuple[dict[str, notestore.StoreNote], dict[str, list[tuple[int, int]]]]:
+    """Write the notes. `extra`: note pk -> [(file name, text)] read from its attachments; also returns where each of those is."""
     staged = _private_dir(qdir / "staged")
-    index = {}
+    index, blocks = {}, {}
     for n in notes:
         body = n.markdown or ""
         rel = f"p{n.pk}.md"
-        (staged / rel).write_text(_frontmatter(n, body) + body)
+        text = _frontmatter(n, body) + body
+        for i, (name, got) in enumerate((extra or {}).get(n.pk, [])):
+            text = text.rstrip("\n") + (f"\n\n{ATTACHMENT_HEADING}" if i == 0 else "") + f"\n\n### {name}\n\n"
+            blocks.setdefault(rel, []).append((len(text), len(text) + len(got)))
+            text += got + "\n"
+        (staged / rel).write_text(text)
         index[rel] = n
-    return index
+    return index, blocks
+
+
+def withhold(plan: dict, blocks: dict, qdir: Path) -> int:
+    """A finding inside the text of one attachment takes all of that text out. Reading can split or garble a secret, and then the
+    detectors see only part of it."""
+    from .scan import _mk
+    n = 0
+    for rel, spans in blocks.items():
+        red = plan[rel]["redact"]
+        hit = [(s, e) for s, e in spans if any(f.start < e and s < f.end for f in red)]
+        text = (qdir / "staged" / rel).read_text() if hit else ""
+        red += [_mk(rel, text, s, e, "attachment_text", MEDIUM, "attachment-with-finding") for s, e in hit]
+        n += len(hit)
+    return n
 
 
 # ------------------------------------------------------------------ steps 4-5
@@ -200,21 +229,32 @@ def redact(text: str, spans: list[Finding]) -> tuple[str, list[dict]]:
 
 def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str = "",
         notes=None, flags=None, run_id: str | None = None, external: bool = True,
-        model_layer: bool | None = None, reuse_model: str | None = None) -> RunResult:
+        model_layer: bool | None = None, reuse_model: str | None = None, attachments=None) -> RunResult:
     run_id = run_id or new_run_id()
     qdir = _private_dir(cfg["paths"]["quarantine"] / run_id)
     res = RunResult(run_id, mode, "failed", qdir)
     _log(cfg, f"run={run_id} mode={mode} start")
     try:
         if mode == "inventory":
-            _, man = collect(cfg, qdir, with_bodies=False, notes=notes, flags=flags)
+            _, man, _ = collect(cfg, qdir, with_bodies=False, notes=notes, flags=flags)
             res.status, res.counts = "inventory", {k: man[k] for k in ("total_in_store", "eligible", "excluded")}
             return res
         if mode == "export-raw" and raw_confirm != RAW_CONFIRM:
             raise SystemExit(f'export-raw needs --confirm-raw "{RAW_CONFIRM}"')
 
-        eligible, man = collect(cfg, qdir, with_bodies=True, notes=notes, flags=flags)
-        index = stage(eligible, qdir)
+        if cfg["output"]["encrypt_to"] and not shutil.which("age"):
+            raise extract.ExtractError("output.encrypt_to is set but the `age` program is not installed")
+        if cfg["attachments"]["text"]:
+            extract.backend()           # say so before the work, not after
+        eligible, man, attachments = collect(cfg, qdir, with_bodies=True, notes=notes, flags=flags, attachments=attachments)
+        extra = {}
+        if cfg["attachments"]["text"]:
+            extra, astats = extract.for_notes(attachments, {n.pk for n in eligible}, log=lambda m: _log(cfg, f"run={run_id} {m}"))
+            res.counts["attachments"] = astats
+            res.notice = ATTACHMENT_TEXT_NOTICE.format(**astats, not_read=sum(
+                astats[k] for k in ("other_type", "not_on_this_mac", "locked", "failed")))
+        man["notice"] = res.notice
+        index, blocks = stage(eligible, qdir, extra)
 
         if mode == "export-raw":
             _log(cfg, f"run={run_id} OVERRIDE export-raw confirmed; releasing {len(index)} notes UNSCANNED")
@@ -239,6 +279,8 @@ def run(cfg: dict, mode: str, resolve_high: str | None = None, raw_confirm: str 
         else:
             _log(cfg, f"run={run_id} model layer SKIPPED")
         plan, annotated = gate(findings, index, cfg, resolve_high)
+        if blocks:
+            res.counts["attachments"]["withheld"] = withhold(plan, blocks, qdir)
         annotated += [(finding_id(index[f.file].note_id, f.value_hash), f,
                        f"dismissed by adjudicator ({cfg['model']['adjudicator']})") for f in dismissed]
         dismissed_keys = {(index[f.file].note_id, f.value_hash) for f in dismissed}
@@ -361,7 +403,6 @@ def _build(cfg, qdir, index, plan, annotated, man, findings, run_id, mode):
     (cand / "findings.json").write_text(report.findings_json(index, annotated))
     public_man = {k: v for k, v in man.items() if k not in ("excluded_note_ids",)}
     public_man["released_note_ids"] = sorted(released)
-    public_man["notice"] = ATTACHMENT_NOTICE
     (cand / "manifest.json").write_text(json.dumps(public_man, indent=1))
     # the run log travels with the output so it is part of the self-scan
     log = cfg["paths"]["log"]
@@ -385,10 +426,34 @@ def _residual(findings: list[Finding], released: dict, cfg: dict, dismissed_keys
     return out
 
 
+def _encrypt(src: Path, dest: Path, recipient: str) -> None:
+    """tar | age. Only a public key is used, so there is no secret to handle; the plain tar never touches the disk."""
+    part = dest.with_name(dest.name + ".part")
+    p = subprocess.Popen(["age", "-r", recipient, "-o", str(part)], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=p.stdin, mode="w|") as tar:
+            tar.add(src, arcname=dest.name.removesuffix(".tar.age"))
+    except BrokenPipeError:
+        pass                            # age ended early: its exit code tells
+    try:
+        err = p.communicate()[1].decode(errors="replace").strip()       # closes the pipe, which ends the archive
+    except BrokenPipeError:
+        err = ""
+    if p.wait() != 0:
+        part.unlink(missing_ok=True)
+        raise extract.ExtractError(f"age could not encrypt the export, nothing released: {err[:300]}")
+    os.replace(part, dest)
+
+
 def _release(cfg, res: RunResult, cand: Path, n: int) -> RunResult:
     dest = cfg["paths"]["release"] / res.run_id
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(cand), dest)
+    if cfg["output"]["encrypt_to"]:
+        dest = dest.with_name(f"{res.run_id}.tar.age")
+        _encrypt(cand, dest, cfg["output"]["encrypt_to"])
+        shutil.rmtree(cand)
+    else:
+        shutil.move(str(cand), dest)
     res.status, res.release_dir = "released", dest
     res.counts.setdefault("release", n)
     res.message = f"released {n} notes to {dest}"
